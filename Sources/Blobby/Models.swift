@@ -98,6 +98,12 @@ final class Store: ObservableObject {
     func renameTask(_ id: UUID, _ text: String) {
         if let i = state.tasks.firstIndex(where: { $0.id == id }) { state.tasks[i].text = text }
     }
+    /// Move `id` into `target`'s spot (drag-to-reorder).
+    func moveTask(_ id: UUID, onto target: UUID) {
+        guard let from = state.tasks.firstIndex(where: { $0.id == id }),
+              let to = state.tasks.firstIndex(where: { $0.id == target }), from != to else { return }
+        state.tasks.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+    }
     func removeTask(_ id: UUID) { state.tasks.removeAll { $0.id == id } }
     func clearDone() { state.tasks.removeAll { $0.done } }
 

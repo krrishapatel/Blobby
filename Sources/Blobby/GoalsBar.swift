@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import UniformTypeIdentifiers
 
 struct BarActions {
     var start: (String, Date?) -> Void
@@ -10,6 +11,7 @@ struct BarActions {
 
 @MainActor
 final class BarUI: ObservableObject {
+    weak var window: NSWindow?
     @Published var expanded = false
     @Published var notesExpanded = false
     @Published var confirmingEnd = false
@@ -79,6 +81,9 @@ struct GoalsBarView: View {
     @State private var phrase = ""
     @State private var phraseError = false
     @State private var newTask = ""
+    @State private var dragging: UUID?
+    @State private var editingID: UUID?
+    @FocusState private var editFocused: Bool
 
     static let quitPhrase = "i am choosing to stop"
 
@@ -126,6 +131,7 @@ struct GoalsBarView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { ui.expanded = true }
+        .modifier(MovesWindow(ui: ui))
         .help(s.map { "Locked in: \($0.goal)" } ?? "Click to lock in")
     }
 
@@ -164,6 +170,7 @@ struct GoalsBarView: View {
         .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
         .contentShape(Capsule())
         .onTapGesture { ui.expanded.toggle() }
+        .modifier(MovesWindow(ui: ui))
     }
 
     static func clock(_ s: Session, now: Date) -> String {
@@ -402,6 +409,20 @@ struct GoalsBarView: View {
         .onAppear { if canvasURLField.isEmpty { canvasURLField = feeds.canvasBase } }
     }
 
+    /// A drop outside the list never calls performDrop, so watch for the mouse coming up and un-fade the row.
+    private func clearDragWhenMouseUp() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            if NSEvent.pressedMouseButtons == 0 { dragging = nil } else { clearDragWhenMouseUp() }
+        }
+    }
+
+    private func finishEditing(_ t: TaskItem) {
+        guard editingID == t.id else { return }
+        editingID = nil
+        if let cur = store.state.tasks.first(where: { $0.id == t.id }),
+           cur.text.trimmingCharacters(in: .whitespaces).isEmpty { store.removeTask(t.id) }
+    }
+
     private var todaySection: some View {
         let open = store.state.tasks.filter { !$0.done }
         let done = store.state.tasks.filter { $0.done }
@@ -426,22 +447,28 @@ struct GoalsBarView: View {
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(shown) { t in
                     HStack(alignment: .top, spacing: 8) {
-                        Button { withAnimation(.easeInOut(duration: 0.2)) { store.toggle(t.id) } } label: {
-                            Image(systemName: t.done ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 14))
-                                .foregroundStyle(t.done ? Palette.stroke : Color.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        if t.done {
-                            Text(t.text)
-                                .strikethrough()
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            // click the text to edit it; clearing it removes the item
+                        // plain tap target (not a Button) so a drag can start here too
+                        Image(systemName: t.done ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 14))
+                            .foregroundStyle(t.done ? Palette.stroke : Color.secondary)
+                            .contentShape(Rectangle())
+                            .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { store.toggle(t.id) } }
+                        if editingID == t.id && !t.done {
+                            // only an edit box while editing; clearing the text removes the item
                             TextField("", text: Binding(get: { t.text }, set: { store.renameTask(t.id, $0) }), axis: .vertical)
                                 .textFieldStyle(.plain)
-                                .onSubmit { if t.text.trimmingCharacters(in: .whitespaces).isEmpty { store.removeTask(t.id) } }
+                                .focused($editFocused)
+                                .onAppear { editFocused = true }
+                                .onSubmit { finishEditing(t) }
+                                .onChange(of: editFocused) { if !editFocused { finishEditing(t) } }
+                        } else {
+                            // plain text: drag it to reorder, click it to edit
+                            Text(t.text)
+                                .strikethrough(t.done)
+                                .foregroundStyle(t.done ? .secondary : .primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .contentShape(Rectangle())
+                                .onTapGesture { if !t.done { editingID = t.id } }
                         }
                         Spacer(minLength: 4)
                         Button { store.removeTask(t.id) } label: {
@@ -450,6 +477,15 @@ struct GoalsBarView: View {
                         .buttonStyle(.plain).foregroundStyle(.tertiary)
                     }
                     .font(.system(size: 13))
+                    .contentShape(Rectangle())
+                    // drag the row itself to reorder
+                    .onDrag {
+                        dragging = t.id
+                        clearDragWhenMouseUp()
+                        return NSItemProvider(object: t.id.uuidString as NSString)
+                    }
+                    .opacity(dragging == t.id ? 0.4 : 1)
+                    .onDrop(of: [UTType.text], delegate: TaskDropDelegate(target: t.id, store: store, dragging: $dragging))
                 }
                 if ordered.count > limit {
                     Button(ui.notesExpanded ? "Show less" : "+\(ordered.count - limit) more") { ui.notesExpanded.toggle() }
@@ -473,6 +509,43 @@ struct GoalsBarView: View {
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
         }
     }
+}
+
+/// Drag this view to move the bar around (the rest of the bar stays free for row dragging).
+struct MovesWindow: ViewModifier {
+    let ui: BarUI
+    @State private var start: NSPoint?
+    @State private var origin: NSPoint?
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(
+            DragGesture(minimumDistance: 3)
+                .onChanged { _ in
+                    guard let w = ui.window else { return }
+                    let m = NSEvent.mouseLocation
+                    if start == nil { start = m; origin = w.frame.origin }
+                    guard let start, let origin else { return }
+                    w.setFrameOrigin(NSPoint(x: origin.x + m.x - start.x, y: origin.y + m.y - start.y))
+                }
+                .onEnded { _ in start = nil; origin = nil }
+        )
+    }
+}
+
+/// Live reorder while dragging a Today item over another one.
+struct TaskDropDelegate: DropDelegate {
+    let target: UUID
+    let store: Store
+    @Binding var dragging: UUID?
+
+    func dropEntered(info: DropInfo) {
+        guard let d = dragging, d != target else { return }
+        MainActor.assumeIsolated {
+            withAnimation(.easeInOut(duration: 0.15)) { store.moveTask(d, onto: target) }
+        }
+    }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool { dragging = nil; return true }
+    func dropExited(info: DropInfo) {}
 }
 
 final class KeyPanel: NSPanel {
@@ -513,11 +586,12 @@ final class BarController {
         panel.hasShadow = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.isMovableByWindowBackground = true
+        panel.isMovableByWindowBackground = false   // only the pill/blob moves it (MovesWindow), so rows can be dragged
         panel.hidesOnDeactivate = false
         host = ClickThroughHost(rootView: GoalsBarView(store: store, ui: ui, feeds: feeds, actions: actions))
         host.sizingOptions = [.intrinsicContentSize]
         panel.contentView = host
+        ui.window = panel
 
         store.objectWillChange.map { _ in () }
             .merge(with: ui.objectWillChange.map { _ in () })
