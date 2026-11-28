@@ -19,6 +19,7 @@ extension Color {
 
 @MainActor
 final class BlobModel: ObservableObject {
+    @Published var accessory: String?
     @Published var mood: Mood = .calm
     @Published var bubble: String?
     @Published var walking = false
@@ -103,6 +104,25 @@ struct JellyFace: View {
     }
 }
 
+/// The jelly plus whatever it's earned (🎀 🌸 🎓 👑), perched on its head.
+struct BlobArt: View {
+    var mood: Mood
+    var accessory: String?
+    var body: some View {
+        GeometryReader { g in
+            JellyFace(mood: mood)
+                .overlay(alignment: .top) {
+                    if let accessory {
+                        Text(accessory)
+                            .font(.system(size: g.size.height * 0.42))
+                            .rotationEffect(.degrees(14))
+                            .offset(x: g.size.width * 0.16, y: -g.size.height * 0.26)
+                    }
+                }
+        }
+    }
+}
+
 struct TabChip: View {
     var label: String
     var body: some View {
@@ -122,6 +142,7 @@ struct TabChip: View {
 struct BlobView: View {
     @ObservedObject var model: BlobModel
     var onTap: () -> Void
+    var onDrag: (Bool) -> Void = { _ in }   // true while dragging, false when let go
 
     var body: some View {
         VStack(spacing: 1) {
@@ -144,7 +165,7 @@ struct BlobView: View {
                     let speed: Double = model.walking ? 13 : (model.mood == .tapping ? 9 : 3)
                     let amp: Double = model.walking ? 0.09 : (model.mood == .tapping ? 0.07 : 0.04)
                     let s = sin(t * speed)
-                    JellyFace(mood: model.mood)
+                    BlobArt(mood: model.mood, accessory: model.accessory)
                         .frame(width: 40, height: 35)
                         .scaleEffect(x: 1 + amp * s, y: 1 - amp * s, anchor: .bottom)
                         .offset(y: model.walking ? -abs(s) * 4 : 0)
@@ -161,6 +182,7 @@ struct BlobView: View {
         .frame(width: BlobController.size.width, height: BlobController.size.height, alignment: .bottom)
         .contentShape(Rectangle())
         .onTapGesture { onTap() }
+        .gesture(DragGesture(minimumDistance: 3).onChanged { _ in onDrag(true) }.onEnded { _ in onDrag(false) })
         .animation(.spring(response: 0.35, dampingFraction: 0.6), value: model.bubble)
         .animation(.spring(response: 0.3, dampingFraction: 0.5), value: model.tabLabel)
     }
@@ -192,10 +214,12 @@ final class BlobController {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
-        let host = ClickThroughHost(rootView: BlobView(model: model, onTap: { [weak self] in self?.onTap?() }))
+        let host = ClickThroughHost(rootView: BlobView(model: model, onTap: { [weak self] in self?.onTap?() },
+                                                       onDrag: { [weak self] active in self?.dragged(active) }))
         host.sizingOptions = []
         host.frame = NSRect(origin: .zero, size: Self.size)
         panel.contentView = host
+        startHoverWatch()
     }
 
     var isPeeking: Bool { mode == .peeking }
@@ -204,8 +228,53 @@ final class BlobController {
         let m = NSEvent.mouseLocation
         return NSScreen.screens.first { NSMouseInRect(m, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
     }
-    private var home: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.maxX - size.width + 70, y: v.minY + 4) }
-    private var peekSpot: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.maxX - size.width + 10, y: v.minY + 2) }
+    private var defaultHome: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.maxX - size.width + 70, y: v.minY + 4) }
+    /// Where you dragged it (remembered), or the bottom-right corner.
+    private var home: NSPoint { customHome ?? defaultHome }
+    private var peekSpot: NSPoint {
+        if let c = customHome { return c }
+        let v = screen.visibleFrame; return NSPoint(x: v.maxX - size.width + 10, y: v.minY + 2)
+    }
+    private var customHome: NSPoint? {
+        let d = UserDefaults.standard
+        guard d.object(forKey: "blobHomeX") != nil else { return nil }
+        let p = NSPoint(x: d.double(forKey: "blobHomeX"), y: d.double(forKey: "blobHomeY"))
+        // forget it if that spot isn't on any screen anymore (e.g. monitor unplugged)
+        let blobPoint = NSPoint(x: p.x + size.width / 2, y: p.y + 20)
+        return NSScreen.screens.contains { NSPointInRect(blobPoint, $0.frame) } ? p : nil
+    }
+
+    // MARK: dragging the blob around
+    private var dragStart: (mouse: NSPoint, origin: NSPoint)?
+    private var hoverTimer: Timer?
+
+    private func dragged(_ active: Bool) {
+        guard mode == .home || mode == .hidden || dragStart != nil else { return }
+        let m = NSEvent.mouseLocation
+        if active {
+            if dragStart == nil { dragStart = (m, panel.frame.origin); model.walking = true }
+            if let s = dragStart { panel.setFrameOrigin(NSPoint(x: s.origin.x + m.x - s.mouse.x, y: s.origin.y + m.y - s.mouse.y)) }
+        } else {
+            dragStart = nil
+            model.walking = false
+            UserDefaults.standard.set(panel.frame.origin.x, forKey: "blobHomeX")
+            UserDefaults.standard.set(panel.frame.origin.y, forKey: "blobHomeY")
+        }
+    }
+
+    /// While it's just sitting there, only the blob itself takes clicks; the rest of its window lets clicks through.
+    private func startHoverWatch() {
+        hoverTimer?.invalidate()
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.mode == .home else { return }
+                if self.dragStart != nil { self.panel.ignoresMouseEvents = false; return }
+                let f = self.panel.frame
+                let blobRect = NSRect(x: f.midX - 26, y: f.minY, width: 52, height: 50)
+                self.panel.ignoresMouseEvents = !blobRect.contains(NSEvent.mouseLocation)
+            }
+        }
+    }
     private var center: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.midX - size.width / 2, y: v.midY - size.height / 2) }
     private var topCenter: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.midX - size.width / 2, y: v.maxY - size.height - 60) }
 
@@ -248,7 +317,11 @@ final class BlobController {
         panel.ignoresMouseEvents = !clickable
     }
 
-    func showHome() { ensureVisible(); goHome() }
+    func showHome() {
+        ensureVisible()
+        if mode == .hidden { mode = .home }   // goHome() skips a hidden blob, which left it stuck below the screen
+        goHome()
+    }
 
     func hide() { gen += 1; mode = .hidden; panel.orderOut(nil) }
 

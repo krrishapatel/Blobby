@@ -72,8 +72,9 @@ struct Chip: View {
 }
 
 struct MiniBlob: View {
+    var accessory: String?
     var body: some View {
-        JellyFace(mood: .calm).frame(width: 24, height: 21)
+        BlobArt(mood: .calm, accessory: accessory).frame(width: 24, height: 21)
     }
 }
 
@@ -118,6 +119,8 @@ struct GoalsBarView: View {
         .padding(8)
         .frame(width: ui.expanded ? 450 : nil)
         .tint(Palette.stroke)   // pink typing cursor and accents instead of system blue
+        // content stays pinned to the top while the window animates to its new size (no bump)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         .onChange(of: ui.focusRequest) {
             ui.tab = .today
             // not locked in → "what are you locking in on?"; locked in → "add something for today"
@@ -142,7 +145,7 @@ struct GoalsBarView: View {
                         .padding(2.5)
                     }
                 }
-                JellyFace(mood: s == nil ? .sleepy : (s!.isTimeUp ? .happy : .calm))
+                BlobArt(mood: s == nil ? .sleepy : (s!.isTimeUp ? .happy : .calm), accessory: store.accessory)
                     .frame(width: s == nil ? 38 : 28, height: s == nil ? 34 : 25)
             }
             .frame(width: 46, height: 46)
@@ -169,10 +172,15 @@ struct GoalsBarView: View {
     // MARK: collapsed pill
     private var pill: some View {
         HStack(spacing: 10) {
-            MiniBlob()
+            MiniBlob(accessory: store.accessory)
+            let streak = store.progress.currentStreak()
             Text(store.state.session.map { "Locked in: \($0.goal)" } ?? "Not locked in")
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
                 .lineLimit(1)
+            if streak > 0 {
+                Text("🔥 \(streak)").font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
+                    .help("\(streak)-day streak (\(Int(Progress.streakMinutes)) min locked in counts a day)")
+            }
             Spacer(minLength: 8)
             if let s = store.state.session {
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
@@ -322,7 +330,7 @@ struct GoalsBarView: View {
             .padding(.horizontal, 11).padding(.vertical, 4)
             .background(Capsule().fill(on ? Palette.fill.opacity(0.35) : Color.clear))
             .contentShape(Capsule())
-            .onTapGesture { ui.tab = tab; ui.editingGoal = nil }
+            .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { ui.tab = tab }; ui.editingGoal = nil }
     }
 
     // MARK: long-term goals (no checkboxes, just something to look back at)
@@ -421,6 +429,19 @@ struct GoalsBarView: View {
             }
             .padding(.horizontal, 10)
         }
+    }
+
+    /// "12h locked in · 🔥 3-day streak · next: 🎓 at 25h"
+    private var progressFooter: some View {
+        let p = store.progress
+        let todayKey = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
+        let todayHours = p.dayKey == todayKey ? p.daySeconds / 3600 : 0
+        var parts = ["today \(Growth.hoursText(todayHours))", "\(Growth.hoursText(p.hours)) total"]
+        let streak = p.currentStreak()
+        if streak > 0 { parts.append("🔥 \(streak)-day streak") }
+        return Text(parts.joined(separator: " · "))
+            .font(.caption).foregroundStyle(.tertiary)
+            .padding(.top, 4)
     }
 
     private var startSection: some View {
@@ -589,13 +610,17 @@ struct GoalsBarView: View {
     /// 📅 menu: plan a Later item for a day (it stays in Later either way).
     /// `toLater`: for Today to-dos, the last option moves it to Later instead of "clear plan"
     /// (a to-do with no date counts as today, so clearing would drop it into Today).
-    private func planMenu(_ t: TaskItem, hideToday: Bool = false, toLater: (() -> Void)? = nil, set: ((Date?) -> Void)? = nil) -> some View {
+    private func planMenu(_ t: TaskItem, hideToday: Bool = false, toLater: (() -> Void)? = nil, repeatDaily: (() -> Void)? = nil, set: ((Date?) -> Void)? = nil) -> some View {
         let apply: (Date?) -> Void = set ?? { store.plan(t.id, $0) }
-        return planMenuBody(t, hideToday: hideToday, toLater: toLater, apply: apply)
+        return planMenuBody(t, hideToday: hideToday, toLater: toLater, repeatDaily: repeatDaily, apply: apply)
     }
 
-    private func planMenuBody(_ t: TaskItem, hideToday: Bool, toLater: (() -> Void)?, apply: @escaping (Date?) -> Void) -> some View {
+    private func planMenuBody(_ t: TaskItem, hideToday: Bool, toLater: (() -> Void)?, repeatDaily: (() -> Void)?, apply: @escaping (Date?) -> Void) -> some View {
         Menu {
+            if let repeatDaily {
+                Button(t.isDaily ? "Stop repeating" : "Repeat every day") { repeatDaily() }
+                Divider()
+            }
             ForEach(PlanDay.allCases.filter { !(hideToday && $0 == .today) }, id: \.self) { d in
                 Button(d.title) { apply(d.date()) }
             }
@@ -796,7 +821,7 @@ struct GoalsBarView: View {
             }
             .padding(.top, 2)
             .contentShape(Rectangle())
-            .onTapGesture { ui.showUpcoming.toggle() }
+            .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { ui.showUpcoming.toggle() } }
             if ui.showUpcoming {
                 ForEach(entries, id: \.item.id) { e in upcomingRow(e.item, fromLater: e.fromLater) }
             }
@@ -853,7 +878,7 @@ struct GoalsBarView: View {
         let shown = ordered   // always show every Today item
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text("get done today").font(.system(size: 14, weight: .semibold, design: .rounded))
+                Text("Get Done Today").font(.system(size: 14, weight: .semibold, design: .rounded))
                 if !ordered.isEmpty {
                     Text("\(done.count)/\(ordered.count) done").font(.caption).foregroundStyle(.secondary)
                 }
@@ -896,8 +921,14 @@ struct GoalsBarView: View {
                                 .onTapGesture { if !t.done { ui.editingTask = t.id } }
                         }
                         Spacer(minLength: 4)
+                        if t.isDaily {
+                            // only shows on hover, next to the calendar
+                            Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.tertiary).help("Repeats every day")
+                                .opacity(hovered == t.id ? 1 : 0)
+                        }
                         if !t.done {
-                            planMenu(t, hideToday: true, toLater: { store.moveTaskToLater(t.id) }) { store.planTask(t.id, $0) }
+                            planMenu(t, hideToday: true, toLater: { store.moveTaskToLater(t.id) }, repeatDaily: { store.toggleDaily(t.id) }) { store.planTask(t.id, $0) }
                                 .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
                         }
                         Button { store.removeTask(t.id) } label: {
@@ -937,6 +968,7 @@ struct GoalsBarView: View {
             .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fill.opacity(0.18)))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
             if !store.upcoming.isEmpty { upcomingSection }
+            progressFooter
         }
     }
 }
@@ -1139,7 +1171,7 @@ final class BarController {
         store.objectWillChange.map { _ in () }
             .merge(with: ui.objectWillChange.map { _ in () })
             .merge(with: feeds.objectWillChange.map { _ in () })
-            .debounce(for: .milliseconds(40), scheduler: RunLoop.main)
+            .debounce(for: .milliseconds(10), scheduler: RunLoop.main)
             .sink { [weak self] in self?.resize() }
             .store(in: &bag)
         resize()
@@ -1162,9 +1194,19 @@ final class BarController {
         f.size = fit
         f.origin.y = top - fit.height
         f.origin.x = right - fit.width
-        panel.setFrame(f, display: true)
-        host.frame = NSRect(origin: .zero, size: fit)
+        if panel.isVisible && hasSized {
+            // grow/shrink smoothly, pinned to the top-right corner
+            NSAnimationContext.runAnimationGroup { c in
+                c.duration = 0.2
+                c.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                panel.animator().setFrame(f, display: true)
+            }
+        } else {
+            panel.setFrame(f, display: true)
+        }
+        hasSized = true
     }
+    private var hasSized = false
 
     func show() { panel.orderFrontRegardless() }
     func toggle() { panel.isVisible ? panel.orderOut(nil) : show() }

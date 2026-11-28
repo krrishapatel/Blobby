@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "morning": morningNow()
             case "night": nightNow()
             case "lockin": lockIn()
+            case "preview": engine.previewLooks()
             default: break
             }
         }

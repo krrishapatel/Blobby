@@ -350,6 +350,22 @@ enum SelfTest {
         check("side: lecture video mentioning the class stays", !bg("https://www.youtube.com/watch?v=2", "BIO 2100 Lecture 4", pip: true))
         check("side: unknown streaming site closes while a video floats", bg("https://somestream.to/watch/show-s1-episode-3", "Show S1 E3", pip: true) && !bg("https://somestream.to/watch/show-s1-episode-3", "Show S1 E3", pip: false))
         check("side: docs tab stays", !bg("https://docs.google.com/document/d/1", "notes", pip: true))
+        var prog = Progress()
+        let d1 = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 20))!
+        prog.add(10 * 60, now: d1)
+        check("streak: 10 min doesn't count yet", prog.streak == 0)
+        prog.add(20 * 60, now: d1)
+        check("streak: 30 min counts day 1", prog.streak == 1)
+        prog.add(30 * 60, now: d1.addingTimeInterval(86400))
+        check("streak: next day → 2", prog.streak == 2)
+        prog.add(30 * 60, now: d1.addingTimeInterval(4 * 86400))
+        check("streak: skipped days → back to 1", prog.streak == 1)
+        check("growth: 0h none, 3h bow, 26h grad cap, 60h crown",
+              Growth.accessory(hours: 0) == nil && Growth.accessory(hours: 3) == "🎀"
+              && Growth.accessory(hours: 26) == "🎓" && Growth.accessory(hours: 60) == "👑")
+        check("daily: 'every day' / 'daily' recognized", "reading every day".range(of: #"\s*\b(every ?day|daily)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+              && "ai work daily".range(of: #"\s*\b(every ?day|daily)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+              && "dailymotion clip".range(of: #"\s*\b(every ?day|daily)\b"#, options: [.regularExpression, .caseInsensitive]) == nil)
         check("canvas url normalize", Feeds.normalize("canvas.example.edu/courses/1") == "https://canvas.example.edu")
 
         print(fails == 0 ? "all passed" : "\(fails) failed")

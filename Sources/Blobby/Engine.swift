@@ -60,6 +60,7 @@ final class Engine {
     }
 
     func start() {
+        blob.model.accessory = store.accessory
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -86,10 +87,20 @@ final class Engine {
 
     func endSession() {
         flushAway()
+        var unlocked: String?
+        if let s = store.state.session {
+            let focused = Date().timeIntervalSince(s.start) - s.stats.awaySeconds
+            unlocked = store.recordFocus(focused)
+        }
+        blob.model.accessory = store.accessory
         store.endSession()
         FocusSync.turnOff()
         resetTracking()
-        blob.cheer(nextUp?().map { "nice work 💗 next up: \(Rules.short($0))?" } ?? "nice work 💗", hold: 4.5) { [weak self] in self?.blob.hide() }
+        if let a = unlocked {
+            blob.cheer("new look unlocked \(a) \(Growth.hoursText(store.progress.hours)) locked in!", hold: 5) { [weak self] in self?.blob.hide() }
+        } else {
+            blob.cheer(nextUp?().map { "nice work 💗 next up: \(Rules.short($0))?" } ?? "nice work 💗", hold: 4.5) { [weak self] in self?.blob.hide() }
+        }
     }
 
     func extend(minutes: Int) {
@@ -385,7 +396,7 @@ final class Engine {
         let last = d.double(forKey: "lastSeenDay")
         guard last != dayKey else { return }
         d.set(dayKey, forKey: "lastSeenDay")
-        if last != 0 { store.clearDone() }
+        if last != 0 { store.startNewDay() }
     }
 
     /// Once a night (9pm+, while you're on the Mac): what's left today and what's due tomorrow.
@@ -420,6 +431,23 @@ final class Engine {
             blob.nudge(msg + " · tap to plan")
         } else {
             blob.say(.calm, msg, for: 6)
+        }
+    }
+
+    /// blobby://preview: the corner blob tries on every look it can earn.
+    func previewLooks() {
+        let looks = Growth.tiers
+        for (i, tier) in looks.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 2.4) { [weak self] in
+                guard let self else { return }
+                self.blob.model.accessory = tier.1
+                self.blob.say(.happy, "\(Int(tier.0))h locked in", for: 2.3)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(looks.count) * 2.4) { [weak self] in
+            guard let self else { return }
+            self.blob.model.accessory = self.store.accessory
+            if self.store.state.session == nil { self.blob.hide() } else { self.blob.goHome() }
         }
     }
 
