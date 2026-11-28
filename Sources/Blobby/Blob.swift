@@ -1,0 +1,317 @@
+import AppKit
+import SwiftUI
+
+enum Mood { case calm, curious, mad, grumpy, happy, tapping, sleepy }
+
+enum Palette {
+    static let fill = Color(hex: 0xF4C0D1)
+    static let angry = Color(hex: 0xF5A9BE)
+    static let stroke = Color(hex: 0xED93B1)
+    static let shine = Color(hex: 0xFBEAF0)
+    static let ink = Color(hex: 0x4B1528)
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+@MainActor
+final class BlobModel: ObservableObject {
+    @Published var mood: Mood = .calm
+    @Published var bubble: String?
+    @Published var walking = false
+    @Published var tabLabel: String?
+    @Published var tossing = false
+}
+
+/// The jelly silhouette, drawn in a 100×88 box.
+struct JellyShape: Shape {
+    func path(in r: CGRect) -> Path {
+        let sx = r.width / 100, sy = r.height / 88
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: r.minX + x * sx, y: r.minY + y * sy) }
+        var path = Path()
+        path.move(to: p(50, 8))
+        path.addCurve(to: p(92, 58), control1: p(78, 8), control2: p(92, 34))
+        path.addCurve(to: p(50, 84), control1: p(92, 78), control2: p(74, 84))
+        path.addCurve(to: p(8, 58), control1: p(26, 84), control2: p(8, 78))
+        path.addCurve(to: p(50, 8), control1: p(8, 34), control2: p(22, 8))
+        path.closeSubpath()
+        return path
+    }
+}
+
+struct JellyFace: View {
+    var mood: Mood
+    var body: some View {
+        Canvas { ctx, size in
+            let sx = size.width / 100, sy = size.height / 88
+            func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * sx, y: y * sy) }
+            func oval(_ x: CGFloat, _ y: CGFloat, _ rx: CGFloat, _ ry: CGFloat) -> Path {
+                Path(ellipseIn: CGRect(x: (x - rx) * sx, y: (y - ry) * sy, width: 2 * rx * sx, height: 2 * ry * sy))
+            }
+            let ink = GraphicsContext.Shading.color(Palette.ink)
+            func dot(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) { ctx.fill(oval(x, y, r, r), with: ink) }
+            func line(_ a: CGPoint, _ b: CGPoint, _ w: CGFloat = 2.5) {
+                var p = Path(); p.move(to: a); p.addLine(to: b)
+                ctx.stroke(p, with: ink, style: StrokeStyle(lineWidth: w, lineCap: .round))
+            }
+            func curve(_ a: CGPoint, _ c: CGPoint, _ b: CGPoint, _ w: CGFloat = 2.5) {
+                var p = Path(); p.move(to: a); p.addQuadCurve(to: b, control: c)
+                ctx.stroke(p, with: ink, style: StrokeStyle(lineWidth: w, lineCap: .round))
+            }
+            func cheeks() {
+                ctx.fill(oval(28, 61, 4.5, 3.5), with: .color(Palette.stroke))
+                ctx.fill(oval(72, 61, 4.5, 3.5), with: .color(Palette.stroke))
+            }
+
+            let body = JellyShape().path(in: CGRect(origin: .zero, size: size))
+            ctx.fill(body, with: .color(mood == .grumpy ? Palette.angry : Palette.fill))
+            ctx.stroke(body, with: .color(Palette.stroke), lineWidth: 2)
+            ctx.fill(oval(34, 26, 8, 5), with: .color(Palette.shine))
+
+            switch mood {
+            case .calm:
+                dot(38, 50, 4); dot(62, 50, 4)
+                curve(P(44, 60), P(50, 66), P(56, 60)); cheeks()
+            case .curious: // side-eye
+                dot(42, 50, 4.5); dot(66, 50, 4.5)
+                line(P(35, 41), P(46, 39)); line(P(58, 39), P(69, 42))
+                line(P(46, 63), P(55, 62))
+            case .mad:
+                line(P(32, 45), P(44, 50), 3); line(P(68, 45), P(56, 50), 3)
+                dot(39, 55, 3); dot(61, 55, 3)
+                line(P(43, 66), P(57, 66))
+            case .grumpy:
+                line(P(31, 44), P(44, 50), 3.5); line(P(69, 44), P(56, 50), 3.5)
+                dot(39, 55, 3); dot(61, 55, 3)
+                curve(P(42, 69), P(50, 62), P(58, 69))
+            case .happy:
+                curve(P(32, 52), P(38, 43), P(44, 52)); curve(P(56, 52), P(62, 43), P(68, 52))
+                var m = Path(); m.move(to: P(42, 60)); m.addQuadCurve(to: P(58, 60), control: P(50, 74)); m.closeSubpath()
+                ctx.fill(m, with: ink); cheeks()
+            case .sleepy:
+                curve(P(32, 50), P(38, 55), P(44, 50)); curve(P(56, 50), P(62, 55), P(68, 50))
+                line(P(47, 64), P(53, 64)); cheeks()
+            case .tapping:
+                ctx.stroke(oval(38, 48, 6, 6), with: ink, lineWidth: 2); ctx.stroke(oval(62, 48, 6, 6), with: ink, lineWidth: 2)
+                dot(38, 49, 2.5); dot(62, 49, 2.5)
+                ctx.stroke(oval(50, 65, 3.5, 4), with: ink, lineWidth: 2.2)
+            }
+        }
+    }
+}
+
+struct TabChip: View {
+    var label: String
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(label).lineLimit(1)
+            Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+        }
+        .font(.system(size: 10, weight: .medium, design: .rounded))
+        .foregroundColor(Palette.ink)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.white))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Palette.stroke, lineWidth: 1))
+        .frame(maxWidth: 140)
+    }
+}
+
+struct BlobView: View {
+    @ObservedObject var model: BlobModel
+    var onTap: () -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Spacer(minLength: 0)
+            if let b = model.bubble {
+                Text(b)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundColor(Palette.ink)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 11).padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.white))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.stroke, lineWidth: 1.5))
+                    .frame(maxWidth: 210)
+                    .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
+            }
+            ZStack(alignment: .top) {
+                TimelineView(.animation) { tl in
+                    let t = tl.date.timeIntervalSinceReferenceDate
+                    let speed: Double = model.walking ? 13 : (model.mood == .tapping ? 9 : 3)
+                    let amp: Double = model.walking ? 0.09 : (model.mood == .tapping ? 0.07 : 0.04)
+                    let s = sin(t * speed)
+                    JellyFace(mood: model.mood)
+                        .frame(width: 92, height: 81)
+                        .scaleEffect(x: 1 + amp * s, y: 1 - amp * s, anchor: .bottom)
+                        .offset(y: model.walking ? -abs(s) * 7 : 0)
+                }
+                if let label = model.tabLabel {
+                    TabChip(label: label)
+                        .offset(x: model.tossing ? 150 : 0, y: model.tossing ? -140 : -14)
+                        .rotationEffect(.degrees(model.tossing ? 70 : -6))
+                        .opacity(model.tossing ? 0 : 1)
+                }
+            }
+            .frame(height: 95, alignment: .bottom)
+        }
+        .frame(width: BlobController.size.width, height: BlobController.size.height, alignment: .bottom)
+        .contentShape(Rectangle())
+        .onTapGesture { onTap() }
+        .animation(.spring(response: 0.35, dampingFraction: 0.6), value: model.bubble)
+        .animation(.spring(response: 0.3, dampingFraction: 0.5), value: model.tabLabel)
+    }
+}
+
+final class ClickThroughHost<V: View>: NSHostingView<V> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// Owns the floating, transparent window the blob lives in, and moves it around the screen.
+@MainActor
+final class BlobController {
+    enum Mode { case hidden, home, peeking, talking, busy }
+    static let size = NSSize(width: 240, height: 210)
+
+    let model = BlobModel()
+    var onTap: (() -> Void)?
+    private(set) var mode: Mode = .hidden
+    private let panel: NSPanel
+    private var gen = 0
+    private var size: NSSize { Self.size }
+
+    init() {
+        panel = NSPanel(contentRect: NSRect(origin: .zero, size: Self.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        let host = ClickThroughHost(rootView: BlobView(model: model, onTap: { [weak self] in self?.onTap?() }))
+        host.sizingOptions = []
+        host.frame = NSRect(origin: .zero, size: Self.size)
+        panel.contentView = host
+    }
+
+    var isPeeking: Bool { mode == .peeking }
+
+    private var screen: NSScreen {
+        let m = NSEvent.mouseLocation
+        return NSScreen.screens.first { NSMouseInRect(m, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
+    }
+    private var home: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.maxX - size.width + 40, y: v.minY - 50) }
+    private var peekSpot: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.maxX - size.width + 10, y: v.minY + 2) }
+    private var center: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.midX - size.width / 2, y: v.midY - size.height / 2) }
+    private var topCenter: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.midX - size.width / 2, y: v.maxY - size.height - 60) }
+
+    private func ensureVisible() {
+        if !panel.isVisible {
+            panel.setFrameOrigin(NSPoint(x: home.x, y: home.y - 100))
+            panel.orderFrontRegardless()
+        }
+    }
+
+    private func after(_ secs: Double, _ block: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + secs) { MainActor.assumeIsolated { block() } }
+    }
+
+    private func move(to p: NSPoint, done: (@MainActor () -> Void)? = nil) {
+        let cur = panel.frame.origin
+        let dist = hypot(p.x - cur.x, p.y - cur.y)
+        guard dist > 2 else { done?(); return }
+        model.walking = true
+        NSAnimationContext.runAnimationGroup({ c in
+            c.duration = max(0.35, min(1.8, Double(dist) / 650))
+            c.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            panel.animator().setFrame(NSRect(origin: p, size: size), display: true)
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                self?.model.walking = false
+                done?()
+            }
+        })
+    }
+
+    private func set(_ mood: Mood, _ bubble: String?, clickable: Bool, mode: Mode) {
+        gen += 1
+        ensureVisible()
+        self.mode = mode
+        model.mood = mood
+        model.bubble = bubble
+        model.tabLabel = nil
+        model.tossing = false
+        panel.ignoresMouseEvents = !clickable
+    }
+
+    func showHome() { ensureVisible(); goHome() }
+
+    func hide() { gen += 1; mode = .hidden; panel.orderOut(nil) }
+
+    func goHome() {
+        guard mode != .hidden else { return }
+        set(.calm, nil, clickable: false, mode: .home)
+        move(to: home)
+    }
+
+    /// Pops up from the corner with a question/warning.
+    func peek(_ mood: Mood, _ text: String, clickable: Bool) {
+        set(mood, text, clickable: clickable, mode: .peeking)
+        move(to: peekSpot)
+    }
+
+    /// Says something for a bit, then goes back to its corner.
+    func say(_ mood: Mood, _ text: String, for secs: Double) {
+        set(mood, text, clickable: false, mode: .talking)
+        let g = gen
+        move(to: peekSpot)
+        after(secs) { if self.gen == g { self.goHome() } }
+    }
+
+    func sitCenter(_ mood: Mood, _ text: String, for secs: Double) {
+        set(mood, text, clickable: false, mode: .talking)
+        let g = gen
+        move(to: center)
+        after(secs) { if self.gen == g { self.goHome() } }
+    }
+
+    /// Idle check: walks to the middle and taps on the glass until you move.
+    func tapGlass(_ text: String) {
+        set(.tapping, text, clickable: false, mode: .talking)
+        move(to: center)
+    }
+
+    /// Happy bounce near the top of the screen. Tappable (e.g. to open the bar).
+    func cheer(_ text: String, hold: Double?, then: (@MainActor () -> Void)? = nil) {
+        set(.happy, text, clickable: true, mode: .talking)
+        let g = gen
+        move(to: topCenter)
+        if let hold { after(hold) { if self.gen == g { if let then { then() } else { self.goHome() } } } }
+    }
+
+    /// Walks to `target` (top of the offending window), grabs the tab, tosses it.
+    func grab(at target: NSPoint?, label: String, perform: @escaping @MainActor () -> Void, done: @escaping @MainActor () -> Void) {
+        set(.mad, nil, clickable: false, mode: .busy)
+        var dest = target.map { NSPoint(x: $0.x - size.width / 2, y: $0.y - 100) } ?? center
+        let f = (NSScreen.screens.first { NSPointInRect(target ?? .zero, $0.frame) } ?? screen).frame
+        dest.x = min(max(dest.x, f.minX), f.maxX - size.width)
+        dest.y = min(max(dest.y, f.minY), f.maxY - size.height)
+        move(to: dest) {
+            self.model.tabLabel = label
+            self.after(0.5) {
+                perform()
+                self.model.mood = .happy
+                withAnimation(.easeIn(duration: 0.55)) { self.model.tossing = true }
+                self.after(0.75) {
+                    self.model.tabLabel = nil
+                    self.model.tossing = false
+                    done()
+                }
+            }
+        }
+    }
+}

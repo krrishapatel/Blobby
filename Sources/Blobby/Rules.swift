@@ -1,0 +1,261 @@
+import Foundation
+
+/// What the user is looking at right now.
+struct Ctx {
+    var bundleID: String
+    var appName: String
+    var url: String?
+    var title: String?
+    var isBrowser: Bool
+
+    var host: String? {
+        guard let url, let h = URL(string: url)?.host?.lowercased() else { return nil }
+        return h.hasPrefix("www.") ? String(h.dropFirst(4)) : h
+    }
+    var path: String { url.flatMap { URL(string: $0)?.path } ?? "" }
+    var label: String { host ?? appName }
+    /// URL (percent-decoded, so file paths like "BIO%202100" match) + tab/window title.
+    var haystack: String {
+        [url?.removingPercentEncoding ?? url, title].compactMap { $0 }.joined(separator: " ").lowercased()
+    }
+}
+
+enum Verdict {
+    case allowed
+    /// Fine in short bursts (Spotify, Messages). Key groups the hourly budget.
+    case limited(key: String)
+    /// Gray zone: blob peeks and asks, closes after `grace` seconds unless you tap it.
+    case warn(grace: Double, line: String)
+    /// Never during a session. Closes after `Rules.blockGrace` seconds.
+    case block(line: String)
+
+    var kind: String {
+        switch self {
+        case .allowed: return "allowed"
+        case .limited: return "limited"
+        case .warn: return "warn"
+        case .block: return "block"
+        }
+    }
+}
+
+enum Keywords {
+    static let stop: Set<String> = [
+        "studying", "study", "for", "my", "the", "exam", "exams", "final", "finals", "midterm", "test", "quiz",
+        "on", "in", "to", "and", "of", "im", "am", "working", "work", "locked", "lock", "wanna", "want", "be",
+        "doing", "review", "reviewing", "prep", "prepping", "homework", "stuff", "with", "this", "that", "get",
+        "getting", "done", "finish", "finishing", "some", "all", "today", "now", "just", "really", "need", "have",
+        "from", "about", "will", "gonna", "going", "into", "class", "course", "notes", "lecture", "lectures",
+        "currently", "focus", "focusing", "session", "time", "hours", "hour", "min", "mins", "minutes", "until"
+    ]
+
+    /// "studying for my BIO 2100 exam" → ["bio 2100", "bio2100", "bio-2100", "2100"]
+    static func extract(_ goal: String) -> [String] {
+        var text = goal.lowercased()
+        var out: [String] = []
+        let re = try! NSRegularExpression(pattern: #"\b([a-z]{2,5})\s*-?\s*(\d{3,4})\b"#)
+        let ns = text as NSString
+        for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let letters = ns.substring(with: m.range(at: 1)), digits = ns.substring(with: m.range(at: 2))
+            out += ["\(letters) \(digits)", "\(letters)\(digits)", "\(letters)-\(digits)", digits]
+        }
+        text = re.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: " ")
+        for w in text.components(separatedBy: CharacterSet.alphanumerics.inverted) where w.count >= 3 && !stop.contains(w) {
+            out.append(w)
+        }
+        if out.isEmpty {
+            // Goal was only generic words ("exam", "homework") — use them rather than allowing nothing.
+            let filler: Set<String> = ["for", "my", "the", "on", "in", "to", "and", "of", "im", "am", "a", "an", "be", "with", "this", "that", "some", "all", "just", "now", "today", "currently", "studying", "study", "working", "doing", "locked", "lock"]
+            out = text.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 3 && !filler.contains($0) }
+        }
+        var seen = Set<String>()
+        return out.filter { seen.insert($0).inserted }
+    }
+
+    /// Whole-word match so "cis" doesn't fire on "decision".
+    static func firstMatch(in haystack: String, _ keywords: [String]) -> String? {
+        for k in keywords {
+            let escaped = NSRegularExpression.escapedPattern(for: k)
+            if haystack.range(of: "(?<![a-z0-9])\(escaped)(?![a-z0-9])", options: .regularExpression) != nil { return k }
+        }
+        return nil
+    }
+}
+
+enum Rules {
+    static let blockGrace: Double = 4
+    static let limitedVisit: Double = 15     // seconds per visit
+    static let limitedHourly = 90            // seconds per rolling hour
+
+    static let hardBlock = [
+        "instagram.com", "tiktok.com", "x.com", "twitter.com", "facebook.com", "reddit.com", "netflix.com",
+        "hulu.com", "disneyplus.com", "max.com", "twitch.tv", "pinterest.com", "snapchat.com", "threads.net",
+        "tumblr.com", "amazon.com", "shein.com", "temu.com", "sephora.com", "9gag.com", "buzzfeed.com", "bereal.com"
+    ]
+    static let jobs = [
+        "linkedin.com", "joinhandshake.com", "indeed.com", "glassdoor.com", "wellfound.com", "levels.fyi",
+        "simplify.jobs", "greenhouse.io", "lever.co", "myworkdayjobs.com", "workday.com", "ziprecruiter.com",
+        "otta.com", "welcometothejungle.com", "jobright.ai", "ashbyhq.com", "teamblind.com"
+    ]
+    static let interviewPrep = [
+        "leetcode.com", "neetcode.io", "hackerrank.com", "codesignal.com", "pramp.com", "interviewing.io",
+        "techinterviewhandbook.org", "algoexpert.io", "bigtechinterviews.com", "exponent.com", "tryexponent.com"
+    ]
+    /// "interview prep", "job apps", "applying to internships"… → job sites + prep sites are on-task.
+    static func isCareerGoal(_ goal: String) -> Bool {
+        let g = goal.lowercased()
+        return ["interview", "job", "recruit", "career", "internship", "apply", "applying", "application", "resume", "networking", "coffee chat", "leetcode"]
+            .contains { g.contains($0) }
+    }
+
+    static let limitedWeb = ["open.spotify.com", "music.apple.com", "soundcloud.com", "music.youtube.com"]
+    static let workTools = [
+        "docs.google.com", "drive.google.com", "notion.so", "github.com", "gitlab.com", "stackoverflow.com",
+        "stackexchange.com", "overleaf.com", "localhost", "127.0.0.1", "postgresql.org", "w3schools.com",
+        "geeksforgeeks.org", "developer.mozilla.org", "wolframalpha.com", "desmos.com", "colab.research.google.com",
+        "quizlet.com"
+    ]
+    static let email = ["mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com", "mail.yahoo.com", "icloud.com"]
+    static let video = ["youtube.com", "youtu.be"]
+    static let searchAndAI = ["google.com", "bing.com", "duckduckgo.com", "chatgpt.com", "claude.ai", "perplexity.ai", "gemini.google.com"]
+
+    static let limitedApps: [String: String] = [
+        "com.spotify.client": "music", "com.apple.Music": "music",
+        "com.apple.MobileSMS": "messages", "net.whatsapp.WhatsApp": "messages",
+        "ru.keepcoder.Telegram": "messages", "com.apple.FaceTime": "messages"
+    ]
+    static let blockApps: Set<String> = ["com.hnc.Discord", "com.apple.TV", "com.valvesoftware.steam", "com.apple.Photos"]
+    static let conditionalApps: Set<String> = [
+        "com.apple.mail", "com.microsoft.Outlook", "com.readdle.smartemail-Mac", "com.superhuman.electron",
+        "com.tinyspeck.slackmacgap"
+    ]
+    static let ignoredApps: Set<String> = [
+        "com.apple.loginwindow", "com.apple.dock", "com.apple.systemuiserver", "com.apple.controlcenter",
+        "com.apple.notificationcenterui", "com.apple.Spotlight", "com.apple.SecurityAgent",
+        "com.apple.UserNotificationCenter", "com.apple.ScreenSaver.Engine", "com.apple.systempreferences"
+    ]
+
+    static func matches(_ host: String, _ list: [String]) -> Bool {
+        list.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    static func short(_ goal: String) -> String { goal.count > 28 ? String(goal.prefix(26)) + "…" : goal }
+
+    static func classify(_ c: Ctx, session s: Session) -> Verdict {
+        if c.bundleID == Bundle.main.bundleIdentifier || ignoredApps.contains(c.bundleID) || c.bundleID.isEmpty { return .allowed }
+        let goal = short(s.goal)
+        let keywordHit = Keywords.firstMatch(in: c.haystack, s.keywords) != nil
+
+        guard c.isBrowser else {
+            if let key = limitedApps[c.bundleID] { return keywordHit ? .allowed : .limited(key: key) }
+            if blockApps.contains(c.bundleID) { return .block(line: "\(c.appName)?? not during \(goal) 🙅") }
+            if conditionalApps.contains(c.bundleID) {
+                return keywordHit ? .allowed : .warn(grace: 12, line: "📭 is this about \(goal)? tap me if yes")
+            }
+            return .allowed
+        }
+
+        guard let url = c.url, !url.isEmpty, let host = c.host,
+              !url.hasPrefix("chrome://"), !url.hasPrefix("about:"), !url.hasPrefix("favorites:")
+        else {
+            // new tab, settings, file:// with no host…
+            if let url = c.url, url.hasPrefix("file://") {
+                return keywordHit ? .allowed : .warn(grace: 20, line: "is this file for \(goal)? tap me if yes")
+            }
+            return .allowed
+        }
+
+        if matches(host, hardBlock) { return .block(line: "\(host)?? nope, not during \(goal) 🙅") }
+        if matches(host, ["youtube.com"]), c.path.hasPrefix("/shorts") { return .block(line: "shorts?? absolutely not 🙅") }
+        if matches(host, jobs) {
+            return isCareerGoal(s.goal) ? .allowed : .block(line: "job hunting can wait ✋ back to \(goal)")
+        }
+        if isCareerGoal(s.goal), matches(host, interviewPrep) { return .allowed }
+        if s.approvedHosts.contains(host) { return .allowed }
+        if keywordHit { return .allowed }
+        if matches(host, limitedWeb) { return .limited(key: "music") }
+        if matches(host, workTools) { return .allowed }
+        if host.contains("canvas") || host.hasSuffix("instructure.com") {
+            if ["", "/", "/calendar"].contains(c.path) { return .allowed }
+            return .warn(grace: 15, line: "different class? tap me if it's for \(goal)")
+        }
+        if matches(host, email) { return .warn(grace: 12, line: "📭 not about \(goal)? closing soon · tap me if it is") }
+        if matches(host, video) { return .warn(grace: 15, line: "is this video for \(goal)? tap me if yes") }
+        if matches(host, searchAndAI) { return .warn(grace: 60, line: "quick search ok… tap me if this is for \(goal)") }
+        return .warn(grace: 20, line: "is \(host) for \(goal)? tap me if yes")
+    }
+
+    static let readingApps: Set<String> = ["com.apple.Preview", "com.adobe.Reader", "com.apple.iBooksX", "us.zoom.xos", "net.sourceforge.skim-app.skim"]
+
+    /// Reading a PDF / watching lecture → longer idle allowance before "are you on your phone?"
+    static func isReading(_ c: Ctx?) -> Bool {
+        guard let c else { return false }
+        if readingApps.contains(c.bundleID) { return true }
+        let h = c.haystack
+        return h.contains(".pdf") || h.contains("panopto") || h.contains("zoom.us") || h.contains("youtube.com/watch")
+            || h.contains("lecture") || h.contains("/files/")
+    }
+}
+
+enum SelfTest {
+    static func run() {
+        let s = Session(goal: "studying for my BIO 2100 exam", keywords: Keywords.extract("studying for my BIO 2100 exam"), start: Date())
+        print("keywords:", s.keywords)
+        let generic = Keywords.extract("exam")
+        if generic != ["exam"] { print("  FAIL generic goal keywords", generic) } else { print("  ok   generic goal → [exam]") }
+        func web(_ url: String, _ title: String) -> Ctx { Ctx(bundleID: "com.google.Chrome", appName: "Chrome", url: url, title: title, isBrowser: true) }
+        func app(_ id: String, _ title: String? = nil) -> Ctx { Ctx(bundleID: id, appName: id, url: nil, title: title, isBrowser: false) }
+        let cases: [(String, Ctx, String)] = [
+            ("instagram", web("https://www.instagram.com/", "Instagram"), "block"),
+            ("canvas 2100", web("https://canvas.example.edu/courses/1812345/assignments", "Assignments: BIO 2100 Fall 2026"), "allowed"),
+            ("canvas other class", web("https://canvas.example.edu/courses/1800000", "BIO 1010: Home"), "warn"),
+            ("canvas dashboard", web("https://canvas.example.edu/", "Dashboard"), "allowed"),
+            ("gmail 2100 TA", web("https://mail.google.com/mail/u/0/#inbox/abc", "BIO 2100 office hours moved - Inbox"), "allowed"),
+            ("gmail random", web("https://mail.google.com/mail/u/0/#inbox", "Inbox (3,201)"), "warn"),
+            ("linkedin jobs", web("https://www.linkedin.com/jobs/", "Jobs | LinkedIn"), "block"),
+            ("linkedin w/ 2100 still blocked", web("https://www.linkedin.com/feed", "BIO 2100 TA post"), "block"),
+            ("yt shorts", web("https://www.youtube.com/shorts/xyz", "Shorts"), "block"),
+            ("yt lecture 2100", web("https://www.youtube.com/watch?v=1", "BIO 2100 Lecture 12 - Cell Signaling"), "allowed"),
+            ("google search", web("https://www.google.com/search?q=enzyme+kinetics", "enzyme kinetics - Google Search"), "warn"),
+            ("google docs", web("https://docs.google.com/document/d/1", "Study guide"), "allowed"),
+            ("local pdf", web("file:///Users/me/Downloads/BIO%202100/hw4.pdf", "hw4.pdf"), "allowed"),
+            ("spotify web", web("https://open.spotify.com/", "Spotify"), "limited"),
+            ("new tab", web("chrome://newtab/", "New Tab"), "allowed"),
+            ("spotify app", app("com.spotify.client"), "limited"),
+            ("vscode", app("com.microsoft.VSCode"), "allowed"),
+            ("discord", app("com.hnc.Discord"), "block"),
+            ("mail app", app("com.apple.mail"), "warn"),
+            ("decision ≠ cis", web("https://example.com/decision", "decision trees"), "warn"),
+        ]
+        var fails = 0
+        for (name, ctx, want) in cases {
+            let got = Rules.classify(ctx, session: s).kind
+            let ok = got == want
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", name, "→", got, ok ? "" : "(want \(want))")
+        }
+        let now = Date()
+        if let p = Commands.parseLockIn("lock in on BIO 2100 exam for 90m", now: now) {
+            let ok = p.goal == "BIO 2100 exam" && abs((p.end?.timeIntervalSince(now) ?? 0) - 5400) < 1
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "parse for 90m →", p.goal, p.end as Any)
+        } else { fails += 1; print("  FAIL parse for 90m") }
+        if let p = Commands.parseLockIn("lock in on cover letter until 6pm", now: now) {
+            let h = Calendar.current.component(.hour, from: p.end ?? now)
+            let ok = p.goal == "cover letter" && h == 18
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "parse until 6pm →", p.goal, p.end as Any)
+        } else { fails += 1; print("  FAIL parse until") }
+        let prep = Session(goal: "interview prep", keywords: Keywords.extract("interview prep"), start: Date())
+        for (name, ctx, want) in [
+            ("interview prep: linkedin", web("https://www.linkedin.com/jobs/", "Jobs | LinkedIn"), "allowed"),
+            ("interview prep: leetcode", web("https://leetcode.com/problems/two-sum/", "Two Sum - LeetCode"), "allowed"),
+            ("interview prep: instagram", web("https://www.instagram.com/", "Instagram"), "block"),
+        ] {
+            let got = Rules.classify(ctx, session: prep).kind
+            if got != want { fails += 1 }
+            print(got == want ? "  ok  " : "  FAIL", name, "→", got)
+        }
+        print(fails == 0 ? "all passed" : "\(fails) failed")
+    }
+}

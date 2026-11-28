@@ -1,0 +1,4 @@
+.build/
+build/
+Blobby.app/
+.DS_Store
