@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = Store()
+    let feeds = Feeds()
     var blob: BlobController!
     var engine: Engine!
     var bar: BarController!
@@ -11,7 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ note: Notification) {
         blob = BlobController()
         engine = Engine(store: store, blob: blob)
-        bar = BarController(store: store, actions: BarActions(
+        bar = BarController(store: store, feeds: feeds, actions: BarActions(
             start: { [weak self] goal, end in self?.engine.startSession(goal: goal, end: end) },
             end: { [weak self] in self?.engine.endSession() },
             extend: { [weak self] m in self?.engine.extend(minutes: m) }
@@ -30,6 +31,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         bar.show()
         engine.start()
+        feeds.start()
+        engine.nextUp = { [weak self] in
+            guard let self else { return nil }
+            return self.feeds.upNext(excluding: self.store.state.tasks).first?.todayText
+        }
     }
 
     private func item(_ title: String, _ sel: Selector, _ key: String) -> NSMenuItem {

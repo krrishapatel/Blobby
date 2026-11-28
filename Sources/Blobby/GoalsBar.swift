@@ -12,6 +12,9 @@ struct BarActions {
 final class BarUI: ObservableObject {
     @Published var expanded = false
     @Published var notesExpanded = false
+    @Published var confirmingEnd = false
+    @Published var showLater = false
+    @Published var showConnect = false
 }
 
 struct FlowLayout: Layout {
@@ -64,15 +67,17 @@ struct MiniBlob: View {
 struct GoalsBarView: View {
     @ObservedObject var store: Store
     @ObservedObject var ui: BarUI
+    @ObservedObject var feeds: Feeds
     let actions: BarActions
+    @State private var canvasURLField = ""
+    @State private var canvasTokenField = ""
+    @State private var edTokenField = ""
 
     @State private var goalText = ""
     @State private var minutes = 60
     @State private var newKeyword = ""
-    @State private var confirmingEnd = false
     @State private var phrase = ""
     @State private var phraseError = false
-    @State private var showLater = false
     @State private var newTask = ""
 
     static let quitPhrase = "i am choosing to stop"
@@ -263,20 +268,20 @@ struct GoalsBarView: View {
             HStack {
                 Text("Blob stepped in \(s.stats.interventions)×").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if confirmingEnd {
+                if ui.confirmingEnd {
                     TextField("type “\(Self.quitPhrase)”", text: $phrase)
                         .textFieldStyle(.roundedBorder).frame(width: 190)
                         .onSubmit(tryEnd)
                         .onChange(of: phrase) { phraseError = false }
-                    Button("Cancel") { confirmingEnd = false; phrase = "" }
+                    Button("Cancel") { ui.confirmingEnd = false; phrase = "" }
                 } else if !s.isTimeUp {
                     Button("End session") {
-                        if isEarly(s) { confirmingEnd = true } else { actions.end() }
+                        if isEarly(s) { ui.confirmingEnd = true } else { actions.end() }
                     }
                 }
             }
             if !store.state.later.isEmpty { laterSection }
-            if confirmingEnd {
+            if ui.confirmingEnd {
                 Text(phraseError ? "Type it exactly to quit early." : "Ending early? Type the phrase so it's on purpose.")
                     .font(.caption).foregroundStyle(phraseError ? Color.red : Color.secondary)
             }
@@ -285,12 +290,12 @@ struct GoalsBarView: View {
 
     private func tryEnd() {
         if phrase.lowercased().trimmingCharacters(in: .whitespaces) == Self.quitPhrase {
-            confirmingEnd = false; phrase = ""; actions.end()
+            ui.confirmingEnd = false; phrase = ""; actions.end()
         } else { phraseError = true }
     }
 
     private var laterSection: some View {
-        DisclosureGroup("Closed for later (\(store.state.later.count)) · clears when you're done", isExpanded: $showLater) {
+        DisclosureGroup("Closed for later (\(store.state.later.count)) · clears when you're done", isExpanded: $ui.showLater) {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(store.state.later.prefix(12)) { item in
                     Button(item.title) { if let u = URL(string: item.url) { NSWorkspace.shared.open(u) } }
@@ -300,6 +305,101 @@ struct GoalsBarView: View {
             .padding(.top, 4)
         }
         .font(.caption)
+    }
+
+    // MARK: Canvas + Ed suggestions (light rows under Today)
+    private func open(_ s: Suggestion) { if let u = s.url { NSWorkspace.shared.open(u) } }
+
+    static func dueLabel(_ s: Suggestion, now: Date = Date()) -> String {
+        guard let d = s.date else { return "" }
+        if s.overdue || d < now { return "overdue" }
+        let cal = Calendar.current
+        let time = d.formatted(date: .omitted, time: .shortened)
+        if cal.isDateInToday(d) { return "due today \(time)" }
+        if cal.isDateInTomorrow(d) { return "due tomorrow" }
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: now), to: cal.startOfDay(for: d)).day ?? 0
+        return days < 7 ? "due \(d.formatted(.dateTime.weekday(.abbreviated)))" : "due in \(days)d"
+    }
+
+    @ViewBuilder private var suggestionsBlock: some View {
+        if ui.showConnect {
+            Divider().padding(.vertical, 2)
+            connectForm
+        } else if !feeds.anyConnected {
+            Button { ui.showConnect = true } label: {
+                Text("Connect Canvas or Ed to see what's due here").font(.caption).foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+        } else {
+            ForEach(Array(feeds.upNext(excluding: store.state.tasks).prefix(3))) { ghostRow($0) }
+            ForEach(Array(feeds.freshNews.prefix(2))) { ghostNews($0) }
+            if let p = feeds.problem {
+                Text(p).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// A suggested assignment, in light text. ＋ adds it, 🕒 hides it until the day before it's due.
+    private func ghostRow(_ s: Suggestion) -> some View {
+        HStack(spacing: 8) {
+            Button { store.addTask(s.todayText) } label: { Image(systemName: "plus.circle").font(.system(size: 13)) }
+                .buttonStyle(.plain).foregroundStyle(.tertiary).help("Add to Today")
+            Text(s.todayText).lineLimit(1).foregroundStyle(.tertiary)
+                .onTapGesture { store.addTask(s.todayText) }
+            Text(Self.dueLabel(s)).font(.caption2)
+                .foregroundStyle(s.overdue ? AnyShapeStyle(Color.red.opacity(0.6)) : AnyShapeStyle(.tertiary))
+            Spacer(minLength: 4)
+            Button { feeds.snooze(s) } label: { Image(systemName: "clock").font(.system(size: 10)) }
+                .buttonStyle(.plain).foregroundStyle(.tertiary).help(Feeds.snoozeHelp(s))
+            Button { open(s) } label: { Image(systemName: "arrow.up.right").font(.system(size: 10)) }
+                .buttonStyle(.plain).foregroundStyle(.tertiary).help("Open in \(s.source)")
+            Button { feeds.dismiss(s) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+                .buttonStyle(.plain).foregroundStyle(.tertiary).help("Don't suggest this")
+        }
+        .font(.system(size: 13))
+    }
+
+    private func ghostNews(_ s: Suggestion) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "megaphone").font(.system(size: 11)).foregroundStyle(.tertiary)
+            Text(s.course.isEmpty ? s.title : "\(s.course): \(s.title)").lineLimit(1).foregroundStyle(.tertiary)
+                .onTapGesture { open(s) }.help("Open in \(s.source)")
+            Spacer(minLength: 4)
+            Button { feeds.dismiss(s) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+                .buttonStyle(.plain).foregroundStyle(.tertiary).help("Hide")
+        }
+        .font(.system(size: 12))
+    }
+
+    private var connectForm: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Get what's due from Canvas and new announcements from Ed. Tokens are saved in your Mac's Keychain.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("Canvas address, like canvas.yourschool.edu", text: $canvasURLField)
+                .textFieldStyle(.roundedBorder)
+            SecureField(feeds.canvasConnected ? "Canvas token saved · paste a new one to replace" : "Canvas access token", text: $canvasTokenField)
+                .textFieldStyle(.roundedBorder)
+            Text("Canvas → Account → Settings → + New access token").font(.caption2).foregroundStyle(.tertiary)
+            SecureField(feeds.edConnected ? "Ed token saved · paste a new one to replace" : "Ed API token (optional)", text: $edTokenField)
+                .textFieldStyle(.roundedBorder)
+            Text("edstem.org → Settings → API tokens").font(.caption2).foregroundStyle(.tertiary)
+            if let e = feeds.formError {
+                Text(e).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("Save") {
+                    guard feeds.connect(canvasURL: canvasURLField, canvasToken: canvasTokenField, edToken: edTokenField) else { return }
+                    canvasTokenField = ""; edTokenField = ""
+                    if feeds.anyConnected { ui.showConnect = false }
+                }
+                if feeds.anyConnected {
+                    Button("Done") { ui.showConnect = false; canvasTokenField = ""; edTokenField = "" }
+                    Spacer()
+                    Button("Disconnect") { feeds.disconnect() }.foregroundStyle(.red)
+                }
+            }
+        }
+        .onAppear { if canvasURLField.isEmpty { canvasURLField = feeds.canvasBase } }
     }
 
     private var todaySection: some View {
@@ -317,6 +417,10 @@ struct GoalsBarView: View {
                 Spacer()
                 if !done.isEmpty {
                     Button("Clear done") { store.clearDone() }.buttonStyle(.link).font(.caption)
+                }
+                if feeds.anyConnected {
+                    Button { ui.showConnect.toggle() } label: { Image(systemName: "gearshape").font(.system(size: 11)) }
+                        .buttonStyle(.plain).foregroundStyle(.tertiary).help("Canvas and Ed settings")
                 }
             }
             VStack(alignment: .leading, spacing: 5) {
@@ -361,6 +465,7 @@ struct GoalsBarView: View {
                             newTask = ""
                         }
                 }
+                suggestionsBlock
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -372,6 +477,25 @@ struct GoalsBarView: View {
 
 final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+
+    /// Menu-bar apps have no Edit menu, so ⌘V/⌘C/⌘X/⌘A/⌘Z never reach text fields. Route them by hand.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods == .command || mods == [.command, .shift], let key = event.charactersIgnoringModifiers?.lowercased() {
+            let action: Selector?
+            switch (key, mods.contains(.shift)) {
+            case ("v", false): action = #selector(NSText.paste(_:))
+            case ("c", false): action = #selector(NSText.copy(_:))
+            case ("x", false): action = #selector(NSText.cut(_:))
+            case ("a", false): action = #selector(NSText.selectAll(_:))
+            case ("z", false): action = Selector(("undo:"))
+            case ("z", true):  action = Selector(("redo:"))
+            default: action = nil
+            }
+            if let action, NSApp.sendAction(action, to: nil, from: self) { return true }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 /// The always-on bar at the top of the screen.
@@ -382,7 +506,7 @@ final class BarController {
     private let host: ClickThroughHost<GoalsBarView>
     private var bag = Set<AnyCancellable>()
 
-    init(store: Store, actions: BarActions) {
+    init(store: Store, feeds: Feeds, actions: BarActions) {
         panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 496, height: 56), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -391,12 +515,13 @@ final class BarController {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isMovableByWindowBackground = true
         panel.hidesOnDeactivate = false
-        host = ClickThroughHost(rootView: GoalsBarView(store: store, ui: ui, actions: actions))
+        host = ClickThroughHost(rootView: GoalsBarView(store: store, ui: ui, feeds: feeds, actions: actions))
         host.sizingOptions = [.intrinsicContentSize]
         panel.contentView = host
 
         store.objectWillChange.map { _ in () }
             .merge(with: ui.objectWillChange.map { _ in () })
+            .merge(with: feeds.objectWillChange.map { _ in () })
             .debounce(for: .milliseconds(40), scheduler: RunLoop.main)
             .sink { [weak self] in self?.resize() }
             .store(in: &bag)

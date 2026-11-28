@@ -256,6 +256,28 @@ enum SelfTest {
             if got != want { fails += 1 }
             print(got == want ? "  ok  " : "  FAIL", name, "→", got)
         }
+        // Canvas / Ed parsing (sample payloads shaped like the real APIs)
+        func j(_ t: String) -> Any { try! JSONSerialization.jsonObject(with: Data(t.utf8)) }
+        func check(_ name: String, _ ok: Bool) { if !ok { fails += 1 }; print(ok ? "  ok  " : "  FAIL", name) }
+        let fixedNow = ISO.parse("2026-11-28T18:00:00Z")!
+        let names = [42: "BIO 2100"]
+        let todo = CanvasAPI.parseTodo(j(#"[{"type":"submitting","course_id":42,"html_url":"https://canvas.example.edu/courses/42/assignments/7","assignment":{"id":7,"name":"Homework 6","due_at":"2026-12-01T04:59:00Z","html_url":"https://canvas.example.edu/x"}}]"#), names, now: fixedNow)
+        check("canvas todo → BIO 2100: Homework 6", todo.first?.todayText == "BIO 2100: Homework 6" && todo.first?.overdue == false)
+        let missing = CanvasAPI.parseMissing(j(#"[{"id":8,"name":"Lab 3","due_at":"2026-11-25T04:59:00Z","course_id":42},{"id":9,"name":"Ancient","due_at":"2026-09-01T04:59:00Z","course_id":42}]"#), names, now: fixedNow)
+        check("canvas missing keeps recent, drops old", missing.map(\.title) == ["Lab 3"] && missing[0].overdue)
+        let ann = CanvasAPI.parseAnnouncements(j(#"[{"id":1,"title":"Exam room","context_code":"course_42","read_state":"unread","posted_at":"2026-11-27T10:00:00Z"},{"id":2,"title":"Old","context_code":"course_42","read_state":"read"}]"#), names)
+        check("canvas announcements: unread only", ann.map(\.title) == ["Exam room"] && ann[0].course == "BIO 2100")
+        let ed = EdAPI.parseThreads(j(#"[{"id":5,"type":"announcement","title":"HW6 clarification","is_seen":false,"created_at":"2026-11-27T09:12:44.913164+11:00"},{"id":6,"type":"question","title":"q","is_seen":false},{"id":7,"type":"announcement","title":"seen","is_seen":true}]"#) as! [[String: Any]], courseID: 99, course: "BIO 2100", region: "us", now: fixedNow)
+        check("ed: unseen announcements only", ed.map(\.title) == ["HW6 clarification"] && ed[0].url?.absoluteString == "https://edstem.org/us/courses/99/discussion/5")
+        check("course name short", CourseName.short("BIO 2100-401 Fall Cell Biology") == "BIO 2100" && CourseName.short("x", code: "XYZ_MATH-3010-002") == "MATH 3010")
+        check("skip community courses", !CourseName.isRealCourse(name: "CLUB 2030", code: "zCLUB-001") && CourseName.isRealCourse(name: "ECON 1010", code: "ECON-1010-401"))
+        check("canvas token shape", Feeds.looksLikeCanvasToken("1234~" + String(repeating: "a", count: 64)) && !Feeds.looksLikeCanvasToken(String(repeating: "a", count: 136)))
+        let dueIn3 = Suggestion(id: "x", source: "Canvas", course: "", title: "t", date: fixedNow.addingTimeInterval(3 * 86400), kind: .task)
+        let dueSoon = Suggestion(id: "y", source: "Canvas", course: "", title: "t", date: fixedNow.addingTimeInterval(5 * 3600), kind: .task)
+        check("snooze → day before due", abs(Feeds.snoozeUntil(dueIn3, now: fixedNow).timeIntervalSince(fixedNow) - 2 * 86400) < 1
+              && abs(Feeds.snoozeUntil(dueSoon, now: fixedNow).timeIntervalSince(fixedNow) - 3 * 3600) < 1)
+        check("canvas url normalize", Feeds.normalize("canvas.example.edu/courses/1") == "https://canvas.example.edu")
+
         print(fails == 0 ? "all passed" : "\(fails) failed")
     }
 }

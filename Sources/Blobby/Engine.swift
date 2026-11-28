@@ -7,6 +7,7 @@ final class Engine {
     let blob: BlobController
     let bridge = BrowserBridge()
     var onTimeUp: (() -> Void)?
+    var nextUp: (() -> String?)?
 
     private var timer: Timer?
     private var hostID = ""            // app + site you're on
@@ -68,7 +69,7 @@ final class Engine {
         flushAway()
         store.endSession()
         resetTracking()
-        blob.cheer("nice work 💗", hold: 3.5) { [weak self] in self?.blob.hide() }
+        blob.cheer(nextUp?().map { "nice work 💗 next up: \(Rules.short($0))?" } ?? "nice work 💗", hold: 4.5) { [weak self] in self?.blob.hide() }
     }
 
     func extend(minutes: Int) {
