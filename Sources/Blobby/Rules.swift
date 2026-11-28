@@ -185,6 +185,17 @@ enum Rules {
         return .warn(grace: 20, line: "is \(host) for \(goal)? tap me if yes")
     }
 
+    /// Feed/TV-type stuff worth a "wanna lock in?" nudge when you're NOT in a session.
+    static let tvApps: Set<String> = ["com.apple.TV", "com.netflix.Netflix", "tv.twitch.studio", "com.valvesoftware.steam", "com.hnc.Discord"]
+    static func distractionLabel(_ c: Ctx) -> String? {
+        if c.isBrowser {
+            guard let host = c.host else { return nil }
+            if matches(host, hardBlock) || matches(host, video) { return host }
+            return nil
+        }
+        return tvApps.contains(c.bundleID) || blockApps.contains(c.bundleID) ? c.appName : nil
+    }
+
     static let readingApps: Set<String> = ["com.apple.Preview", "com.adobe.Reader", "com.apple.iBooksX", "us.zoom.xos", "net.sourceforge.skim-app.skim"]
 
     /// Reading a PDF / watching lecture → longer idle allowance before "are you on your phone?"
@@ -276,6 +287,12 @@ enum SelfTest {
         let dueSoon = Suggestion(id: "y", source: "Canvas", course: "", title: "t", date: fixedNow.addingTimeInterval(5 * 3600), kind: .task)
         check("snooze → day before due", abs(Feeds.snoozeUntil(dueIn3, now: fixedNow).timeIntervalSince(fixedNow) - 2 * 86400) < 1
               && abs(Feeds.snoozeUntil(dueSoon, now: fixedNow).timeIntervalSince(fixedNow) - 3 * 3600) < 1)
+        let wed = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 15))!
+        let cal = Calendar.current
+        check("plan: weekend = Sat, next week = Mon, tomorrow = Thu",
+              cal.component(.weekday, from: PlanDay.weekend.date(from: wed)) == 7
+              && cal.component(.weekday, from: PlanDay.nextWeek.date(from: wed)) == 2
+              && cal.component(.day, from: PlanDay.tomorrow.date(from: wed)) == 3)
         check("canvas url normalize", Feeds.normalize("canvas.example.edu/courses/1") == "https://canvas.example.edu")
 
         print(fails == 0 ? "all passed" : "\(fails) failed")

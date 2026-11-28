@@ -39,6 +39,43 @@ enum Keychain {
     }
 }
 
+/// Tokens live in a file only your user account can read. (The Keychain asked for your Mac
+/// password after every rebuild, because each build looks like a different app to it.)
+enum Secrets {
+    static var url: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Blobby/tokens.json")
+    }
+    private static var cache: [String: String]?
+
+    private static func all() -> [String: String] {
+        if let cache { return cache }
+        let loaded = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        cache = loaded
+        return loaded
+    }
+    static func get(_ key: String) -> String? { all()[key] }
+    static func set(_ value: String?, _ key: String) {
+        var a = all()
+        a[key] = (value?.isEmpty ?? true) ? nil : value
+        cache = a
+        let fm = FileManager.default
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let d = try? JSONEncoder().encode(a) {
+            try? d.write(to: url, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+    }
+    /// One-time move from the old Keychain items (may ask for your password one last time).
+    static func migrateFromKeychain() {
+        guard !FileManager.default.fileExists(atPath: url.path) else { return }
+        for k in ["canvas", "ed"] {
+            if let v = Keychain.get(k) { set(v, k); Keychain.set(nil, k) }
+        }
+        if !FileManager.default.fileExists(atPath: url.path) { set(nil, "canvas") }
+    }
+}
+
 enum FeedError: LocalizedError {
     case unauthorized, http(Int)
     var errorDescription: String? {
@@ -240,10 +277,11 @@ final class Feeds: ObservableObject {
 
     init() {
         canvasBase = defaults.string(forKey: "canvasBase") ?? ""
+        Secrets.migrateFromKeychain()
         dismissed = Set(defaults.stringArray(forKey: "dismissedSuggestions") ?? [])
         snoozed = (defaults.dictionary(forKey: "snoozedSuggestions") as? [String: Date] ?? [:]).filter { $0.value > Date() }
-        canvasConnected = Keychain.get("canvas") != nil && !canvasBase.isEmpty
-        edConnected = Keychain.get("ed") != nil
+        canvasConnected = Secrets.get("canvas") != nil && !canvasBase.isEmpty
+        edConnected = Secrets.get("ed") != nil
     }
 
     func start() {
@@ -312,16 +350,16 @@ final class Feeds: ObservableObject {
         formError = nil
         let base = Self.normalize(canvasURL)
         if !base.isEmpty { canvasBase = base; defaults.set(base, forKey: "canvasBase") }
-        if !canvasToken.isEmpty { Keychain.set(canvasToken, "canvas") }
-        if !edToken.isEmpty { Keychain.set(edToken, "ed") }
-        canvasConnected = Keychain.get("canvas") != nil && !canvasBase.isEmpty
-        edConnected = Keychain.get("ed") != nil
+        if !canvasToken.isEmpty { Secrets.set(canvasToken, "canvas") }
+        if !edToken.isEmpty { Secrets.set(edToken, "ed") }
+        canvasConnected = Secrets.get("canvas") != nil && !canvasBase.isEmpty
+        edConnected = Secrets.get("ed") != nil
         refresh()
         return true
     }
 
     func disconnect() {
-        Keychain.set(nil, "canvas"); Keychain.set(nil, "ed")
+        Secrets.set(nil, "canvas"); Secrets.set(nil, "ed")
         canvasConnected = false; edConnected = false
         tasks = []; news = []; problem = nil
     }
@@ -330,8 +368,8 @@ final class Feeds: ObservableObject {
         guard !loading, anyConnected else { return }
         loading = true
         let base = URL(string: canvasBase)
-        let canvasToken = canvasConnected ? Keychain.get("canvas") : nil
-        let edToken = edConnected ? Keychain.get("ed") : nil
+        let canvasToken = canvasConnected ? Secrets.get("canvas") : nil
+        let edToken = edConnected ? Secrets.get("ed") : nil
         Task {
             var t: [Suggestion] = [], n: [Suggestion] = [], errs: [String] = []
             var badCanvas = false, badEd = false
@@ -350,8 +388,8 @@ final class Feeds: ObservableObject {
                 catch { errs.append("Ed: \(error.localizedDescription)") }
             }
             // A rejected token will never start working, so forget it and let the user paste a new one.
-            if badCanvas { Keychain.set(nil, "canvas"); canvasConnected = false }
-            if badEd { Keychain.set(nil, "ed"); edConnected = false }
+            if badCanvas { Secrets.set(nil, "canvas"); canvasConnected = false }
+            if badEd { Secrets.set(nil, "ed"); edConnected = false }
             tasks = t; news = n
             problem = errs.isEmpty ? nil : errs.joined(separator: " · ")
             formError = (badCanvas || badEd) ? problem : formError

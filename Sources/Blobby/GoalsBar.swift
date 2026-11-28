@@ -14,9 +14,15 @@ final class BarUI: ObservableObject {
     weak var window: NSWindow?
     @Published var expanded = false
     @Published var notesExpanded = false
+    @Published var laterNotesHeight: CGFloat = 52   // drag the bottom edge to change
     @Published var confirmingEnd = false
     @Published var showLater = false
     @Published var showConnect = false
+    @Published var tab: Tab = .today
+    @Published var editingTask: UUID?
+    var editingFrame: CGRect = .zero    // where the item being edited is, in window coords
+    @Published var editingGoal: UUID?   // published so the bar resizes when the extra line appears
+    enum Tab { case today, later, goals }
 }
 
 struct FlowLayout: Layout {
@@ -82,7 +88,12 @@ struct GoalsBarView: View {
     @State private var phraseError = false
     @State private var newTask = ""
     @State private var dragging: UUID?
-    @State private var editingID: UUID?
+    @State private var draggingGoal: UUID?
+    @State private var newGoal = ""
+    @State private var newLater = ""
+    @State private var hovered: UUID?   // row under the mouse: only it shows its ✕
+    @FocusState private var goalFocus: GoalField?
+    enum GoalField: Hashable { case text(UUID), why(UUID) }
     @FocusState private var editFocused: Bool
 
     static let quitPhrase = "i am choosing to stop"
@@ -98,6 +109,7 @@ struct GoalsBarView: View {
         }
         .padding(8)
         .frame(width: ui.expanded ? 450 : nil)
+        .tint(Palette.stroke)   // pink typing cursor and accents instead of system blue
     }
 
     // MARK: collapsed: just the blob (sleepy when idle, ring = time left when locked in)
@@ -130,8 +142,7 @@ struct GoalsBarView: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { ui.expanded = true }
-        .modifier(MovesWindow(ui: ui))
+        .modifier(MovesWindow(ui: ui) { ui.expanded = true })
         .help(s.map { "Locked in: \($0.goal)" } ?? "Click to lock in")
     }
 
@@ -146,7 +157,7 @@ struct GoalsBarView: View {
     private var pill: some View {
         HStack(spacing: 10) {
             MiniBlob()
-            Text(store.state.session.map { "Locked in: \($0.goal)" } ?? "Not locked in · click to start")
+            Text(store.state.session.map { "Locked in: \($0.goal)" } ?? "Not locked in")
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
                 .lineLimit(1)
             Spacer(minLength: 8)
@@ -169,8 +180,7 @@ struct GoalsBarView: View {
         .background(Capsule().fill(Color(nsColor: .windowBackgroundColor)))
         .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
         .contentShape(Capsule())
-        .onTapGesture { ui.expanded.toggle() }
-        .modifier(MovesWindow(ui: ui))
+        .modifier(MovesWindow(ui: ui) { ui.expanded.toggle(); ui.editingGoal = nil })
     }
 
     static func clock(_ s: Session, now: Date) -> String {
@@ -193,18 +203,143 @@ struct GoalsBarView: View {
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let s = store.state.session {
-                // re-render every second so "Time's up! Keep going?" shows the moment the timer hits zero
-                TimelineView(.periodic(from: .now, by: 1)) { _ in sessionSection(s) }
+            tabPicker
+            if ui.tab == .later {
+                backlogSection
+            } else if ui.tab == .goals {
+                goalsSection
             } else {
-                startSection
+                if let s = store.state.session {
+                    // re-render every second so "Time's up! Keep going?" shows the moment the timer hits zero
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in sessionSection(s) }
+                } else {
+                    startSection
+                }
+                Divider()
+                todaySection
             }
-            Divider()
-            todaySection
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14).fill(Color(nsColor: .windowBackgroundColor)))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
+    }
+
+    private var tabPicker: some View {
+        HStack(spacing: 4) {
+            tabButton("Today", .today)
+            tabButton("Later", .later)
+            tabButton("Goals", .goals)
+            Spacer()
+        }
+    }
+
+    private func tabButton(_ title: String, _ tab: BarUI.Tab) -> some View {
+        let on = ui.tab == tab
+        return Text(title)
+            .font(.system(size: 12, weight: on ? .semibold : .regular, design: .rounded))
+            .foregroundStyle(on ? Color.primary : Color.secondary)
+            .padding(.horizontal, 11).padding(.vertical, 4)
+            .background(Capsule().fill(on ? Palette.fill.opacity(0.35) : Color.clear))
+            .contentShape(Capsule())
+            .onTapGesture { ui.tab = tab; ui.editingGoal = nil }
+    }
+
+    // MARK: long-term goals (no checkboxes, just something to look back at)
+    private var goalsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if store.goals.isEmpty {
+                Text("The big stuff you're working toward. Blobby will remind you of these when you lock in or get distracted.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(store.goals) { g in
+                let editing = ui.editingGoal == g.id
+                HStack(alignment: .top, spacing: 8) {
+                    Text("✦").font(.system(size: 12)).foregroundStyle(Palette.stroke).padding(.top, 1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        if editing {
+                            TextField("Goal", text: Binding(get: { g.text }, set: { store.updateGoal(g.id, text: $0) }), axis: .vertical)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .focused($goalFocus, equals: .text(g.id))
+                                .onSubmit { goalFocus = .why(g.id) }   // Return drops to the extra line
+                            TextField("", text: Binding(get: { g.why }, set: { store.updateGoal(g.id, why: $0) }), axis: .vertical)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .focused($goalFocus, equals: .why(g.id))
+                                .onSubmit {
+                                    // Return = new sub-line; Return on an empty line = done
+                                    if g.why.isEmpty || g.why.hasSuffix("\n") {
+                                        store.updateGoal(g.id, why: g.why.trimmingCharacters(in: .whitespacesAndNewlines))
+                                        goalFocus = nil
+                                    } else {
+                                        store.updateGoal(g.id, why: g.why + "\n")
+                                    }
+                                }
+                        } else {
+                            // plain text: drag to reorder, click to edit
+                            Text(g.text)
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .fixedSize(horizontal: false, vertical: true)
+                            let subs = g.why.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !subs.isEmpty {
+                                Text(subs).font(.system(size: 12)).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard !editing else { return }
+                        ui.editingGoal = g.id
+                        DispatchQueue.main.async { goalFocus = .text(g.id) }
+                    }
+                    Spacer(minLength: 4)
+                    Button { store.removeGoal(g.id) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+                        .buttonStyle(.plain).foregroundStyle(.tertiary).help("Remove goal")
+                        .opacity(hovered == g.id ? 1 : 0).allowsHitTesting(hovered == g.id)
+                }
+                .onHover { over in hover(g.id, over) }
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fill.opacity(0.18)))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
+                .modifier(TracksEditFrame(ui: ui, active: editing))
+                .contentShape(Rectangle())
+                .onDrag {
+                    draggingGoal = g.id
+                    clearDragWhenMouseUp()
+                    return NSItemProvider(object: g.id.uuidString as NSString)
+                }
+                .opacity(draggingGoal == g.id ? 0.4 : 1)
+                .onDrop(of: [UTType.text], delegate: ReorderDropDelegate(target: g.id, dragging: $draggingGoal) { from, to in
+                    store.moveGoal(from, onto: to)
+                })
+            }
+            .onChange(of: goalFocus) {
+                // clicked away from the goal being edited → back to compact; an emptied goal is removed
+                guard goalFocus == nil, let id = ui.editingGoal else { return }
+                ui.editingGoal = nil
+                if let g = store.goals.first(where: { $0.id == id }) {
+                    let tidy = g.why.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if tidy != g.why { store.updateGoal(id, why: tidy) }
+                }
+                if let g = store.goals.first(where: { $0.id == id }), g.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                    store.removeGoal(id)
+                }
+            }
+            HStack(spacing: 8) {
+                Image(systemName: "plus").font(.system(size: 12)).foregroundStyle(.tertiary)
+                TextField("Add a long-term goal", text: $newGoal)
+                    .textFieldStyle(.plain).font(.system(size: 13))
+                    .onSubmit {
+                        let t = newGoal.trimmingCharacters(in: .whitespaces)
+                        if !t.isEmpty { store.addGoal(t) }
+                        newGoal = ""
+                    }
+            }
+            .padding(.horizontal, 10)
+        }
     }
 
     private var startSection: some View {
@@ -329,6 +464,7 @@ struct GoalsBarView: View {
     }
 
     @ViewBuilder private var suggestionsBlock: some View {
+        ForEach(Array(store.laterDue().prefix(3))) { laterGhostRow($0) }
         if ui.showConnect {
             Divider().padding(.vertical, 2)
             connectForm
@@ -344,6 +480,40 @@ struct GoalsBarView: View {
                 Text(p).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    /// A Later item that's planned for today or has been sitting too long, in light text.
+    private func laterGhostRow(_ t: TaskItem) -> some View {
+        HStack(spacing: 8) {
+            Button { store.pullToToday(t.id) } label: { Image(systemName: "plus.circle").font(.system(size: 13)) }
+                .buttonStyle(.plain).foregroundStyle(.tertiary).help("Add to Today")
+            Text(t.text).lineLimit(1).foregroundStyle(.tertiary)
+                .onTapGesture { store.pullToToday(t.id) }
+            Text(t.planned != nil ? "planned" : "in Later \(store.daysInLater(t))d").font(.caption2).foregroundStyle(.tertiary)
+            Spacer(minLength: 4)
+            planMenu(t, hideToday: true)
+        }
+        .font(.system(size: 13))
+    }
+
+    /// 📅 menu: plan a Later item for a day (it stays in Later either way).
+    private func planMenu(_ t: TaskItem, hideToday: Bool = false) -> some View {
+        Menu {
+            ForEach(PlanDay.allCases.filter { !(hideToday && $0 == .today) }, id: \.self) { d in
+                Button(d.title) { store.plan(t.id, d.date()) }
+            }
+            if t.planned != nil {
+                Divider()
+                Button("Clear plan") { store.plan(t.id, nil) }
+            }
+        } label: {
+            Image(systemName: "calendar").font(.system(size: 11))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .foregroundStyle(.tertiary)
+        .help("Plan a day for this")
     }
 
     /// A suggested assignment, in light text. ＋ adds it, 🕒 hides it until the day before it's due.
@@ -380,7 +550,7 @@ struct GoalsBarView: View {
 
     private var connectForm: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Get what's due from Canvas and new announcements from Ed. Tokens are saved in your Mac's Keychain.")
+            Text("Get what's due from Canvas and new announcements from Ed. Tokens are saved privately on this Mac.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             TextField("Canvas address, like canvas.yourschool.edu", text: $canvasURLField)
                 .textFieldStyle(.roundedBorder)
@@ -412,13 +582,113 @@ struct GoalsBarView: View {
     /// A drop outside the list never calls performDrop, so watch for the mouse coming up and un-fade the row.
     private func clearDragWhenMouseUp() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            if NSEvent.pressedMouseButtons == 0 { dragging = nil } else { clearDragWhenMouseUp() }
+            if NSEvent.pressedMouseButtons == 0 { dragging = nil; draggingGoal = nil } else { clearDragWhenMouseUp() }
         }
     }
 
+    // MARK: Later: someday stuff + notes
+    private var backlogSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+                if store.backlog.isEmpty {
+                    Text("Stuff you'll get to, just not today.").font(.caption).foregroundStyle(.tertiary)
+                }
+                ForEach(store.backlog) { t in
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle().fill(Palette.stroke.opacity(0.6)).frame(width: 5, height: 5).padding(.top, 7)
+                        if ui.editingTask == t.id {
+                            TextField("", text: Binding(get: { t.text }, set: { store.renameLater(t.id, $0) }), axis: .vertical)
+                                .textFieldStyle(.plain)
+                                .focused($editFocused)
+                                .onAppear { editFocused = true }
+                                .onSubmit { finishLater(t) }
+                                .onChange(of: editFocused) { if !editFocused { finishLater(t) } }
+                        } else {
+                            Text(t.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .contentShape(Rectangle())
+                                .onTapGesture { ui.editingTask = t.id }
+                        }
+                        Spacer(minLength: 4)
+                        if store.isInToday(t.id) {
+                            Text("in Today").font(.caption2).foregroundStyle(Palette.stroke)
+                        } else if let p = t.planned {
+                            Text(PlanDay.label(p)).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        planMenu(t)
+                        if !store.isInToday(t.id) {
+                            Button { withAnimation(.easeInOut(duration: 0.2)) { store.pullToToday(t.id) } } label: {
+                                Image(systemName: "arrow.right.circle").font(.system(size: 12))
+                            }
+                            .buttonStyle(.plain).foregroundStyle(.secondary).help("Add to Today (stays here until you check it off)")
+                        }
+                        Button { store.removeLater(t.id) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+                            .buttonStyle(.plain).foregroundStyle(.tertiary)
+                            .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
+                    }
+                    .onHover { over in hover(t.id, over) }
+                    .font(.system(size: 13))
+                    .modifier(TracksEditFrame(ui: ui, active: ui.editingTask == t.id))
+                    .contentShape(Rectangle())
+                    .onDrag {
+                        dragging = t.id
+                        clearDragWhenMouseUp()
+                        return NSItemProvider(object: t.id.uuidString as NSString)
+                    }
+                    .opacity(dragging == t.id ? 0.4 : 1)
+                    .onDrop(of: [UTType.text], delegate: ReorderDropDelegate(target: t.id, dragging: $dragging) { from, to in
+                        store.moveLater(from, onto: to)
+                    })
+                }
+                HStack(spacing: 8) {
+                    Image(systemName: "plus").font(.system(size: 12)).foregroundStyle(.tertiary)
+                    TextField("Add something for later", text: $newLater)
+                        .textFieldStyle(.plain).font(.system(size: 13))
+                        .onSubmit {
+                            let t = newLater.trimmingCharacters(in: .whitespaces)
+                            if !t.isEmpty { store.addLater(t) }
+                            newLater = ""
+                        }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fill.opacity(0.18)))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
+
+            Text("Notes").font(.system(size: 14, weight: .semibold, design: .rounded))
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: Binding(get: { store.state.laterNotes ?? "" }, set: { store.state.laterNotes = $0 }))
+                    .font(.system(size: 13))
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                if (store.state.laterNotes ?? "").isEmpty {
+                    Text("Anything to remember…").font(.system(size: 13)).foregroundStyle(.tertiary)
+                        .padding(.horizontal, 11).padding(.vertical, 6)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(height: ui.laterNotesHeight)
+            .overlay(alignment: .bottom) { NotesResizeEdge(ui: ui) }
+            .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fill.opacity(0.18)))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
+        }
+    }
+
+    private func finishLater(_ t: TaskItem) {
+        guard ui.editingTask == t.id else { return }
+        ui.editingTask = nil
+        if let cur = store.backlog.first(where: { $0.id == t.id }),
+           cur.text.trimmingCharacters(in: .whitespaces).isEmpty { store.removeLater(t.id) }
+    }
+
+    private func hover(_ id: UUID, _ over: Bool) {
+        if over { hovered = id } else if hovered == id { hovered = nil }
+    }
+
     private func finishEditing(_ t: TaskItem) {
-        guard editingID == t.id else { return }
-        editingID = nil
+        guard ui.editingTask == t.id else { return }
+        ui.editingTask = nil
         if let cur = store.state.tasks.first(where: { $0.id == t.id }),
            cur.text.trimmingCharacters(in: .whitespaces).isEmpty { store.removeTask(t.id) }
     }
@@ -453,7 +723,7 @@ struct GoalsBarView: View {
                             .foregroundStyle(t.done ? Palette.stroke : Color.secondary)
                             .contentShape(Rectangle())
                             .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { store.toggle(t.id) } }
-                        if editingID == t.id && !t.done {
+                        if ui.editingTask == t.id && !t.done {
                             // only an edit box while editing; clearing the text removes the item
                             TextField("", text: Binding(get: { t.text }, set: { store.renameTask(t.id, $0) }), axis: .vertical)
                                 .textFieldStyle(.plain)
@@ -468,15 +738,18 @@ struct GoalsBarView: View {
                                 .foregroundStyle(t.done ? .secondary : .primary)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .contentShape(Rectangle())
-                                .onTapGesture { if !t.done { editingID = t.id } }
+                                .onTapGesture { if !t.done { ui.editingTask = t.id } }
                         }
                         Spacer(minLength: 4)
                         Button { store.removeTask(t.id) } label: {
                             Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
                         }
                         .buttonStyle(.plain).foregroundStyle(.tertiary)
+                        .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
                     }
+                    .onHover { over in hover(t.id, over) }
                     .font(.system(size: 13))
+                    .modifier(TracksEditFrame(ui: ui, active: ui.editingTask == t.id))
                     .contentShape(Rectangle())
                     // drag the row itself to reorder
                     .onDrag {
@@ -512,23 +785,78 @@ struct GoalsBarView: View {
 }
 
 /// Drag this view to move the bar around (the rest of the bar stays free for row dragging).
+/// A click toggles (`onTap`); a drag moves the bar. One gesture so they never fight.
+/// Reports this view's frame to BarUI while it's the item being edited.
+struct TracksEditFrame: ViewModifier {
+    let ui: BarUI
+    let active: Bool
+    func body(content: Content) -> some View {
+        content.background(GeometryReader { geo in
+            Color.clear
+                .onAppear { if active { ui.editingFrame = geo.frame(in: .global) } }
+                .onChange(of: geo.frame(in: .global)) { if active { ui.editingFrame = geo.frame(in: .global) } }
+                .onChange(of: active) { if active { ui.editingFrame = geo.frame(in: .global) } }
+        })
+    }
+}
+
+/// Invisible strip on the bottom edge of Notes: drag it down for more room, up for less.
+struct NotesResizeEdge: View {
+    @ObservedObject var ui: BarUI
+    @State private var startHeight: CGFloat?
+    var body: some View {
+        Color.clear
+            .frame(height: 8)
+            .contentShape(Rectangle())
+            .onHover { over in if over { NSCursor.resizeUpDown.push() } else { NSCursor.pop() } }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { v in
+                        if startHeight == nil { startHeight = ui.laterNotesHeight }
+                        ui.laterNotesHeight = min(400, max(52, (startHeight ?? 52) + v.translation.height))
+                    }
+                    .onEnded { _ in startHeight = nil }
+            )
+    }
+}
+
 struct MovesWindow: ViewModifier {
     let ui: BarUI
+    let onTap: () -> Void
     @State private var start: NSPoint?
     @State private var origin: NSPoint?
+    @State private var moved = false
     func body(content: Content) -> some View {
-        content.simultaneousGesture(
-            DragGesture(minimumDistance: 3)
+        content.gesture(
+            DragGesture(minimumDistance: 0)
                 .onChanged { _ in
                     guard let w = ui.window else { return }
                     let m = NSEvent.mouseLocation
-                    if start == nil { start = m; origin = w.frame.origin }
+                    if start == nil { start = m; origin = w.frame.origin; moved = false }
                     guard let start, let origin else { return }
-                    w.setFrameOrigin(NSPoint(x: origin.x + m.x - start.x, y: origin.y + m.y - start.y))
+                    if hypot(m.x - start.x, m.y - start.y) > 3 { moved = true }
+                    if moved { w.setFrameOrigin(NSPoint(x: origin.x + m.x - start.x, y: origin.y + m.y - start.y)) }
                 }
-                .onEnded { _ in start = nil; origin = nil }
+                .onEnded { _ in
+                    if !moved { onTap() }
+                    start = nil; origin = nil; moved = false
+                }
         )
     }
+}
+
+/// Live reorder while dragging one row over another (used for goals).
+struct ReorderDropDelegate: DropDelegate {
+    let target: UUID
+    @Binding var dragging: UUID?
+    let move: (UUID, UUID) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let d = dragging, d != target else { return }
+        withAnimation(.easeInOut(duration: 0.15)) { move(d, target) }
+    }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool { dragging = nil; return true }
 }
 
 /// Live reorder while dragging a Today item over another one.
@@ -550,6 +878,15 @@ struct TaskDropDelegate: DropDelegate {
 
 final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+
+    /// Pink blinking cursor in every text box (the default is system blue).
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let ok = super.makeFirstResponder(responder)
+        if let tv = firstResponder as? NSTextView {
+            tv.insertionPointColor = NSColor(red: 0xED / 255, green: 0x93 / 255, blue: 0xB1 / 255, alpha: 1)
+        }
+        return ok
+    }
 
     /// Menu-bar apps have no Edit menu, so ⌘V/⌘C/⌘X/⌘A/⌘Z never reach text fields. Route them by hand.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -578,6 +915,8 @@ final class BarController {
     let ui = BarUI()
     private let host: ClickThroughHost<GoalsBarView>
     private var bag = Set<AnyCancellable>()
+    private var clickOutside: Any?
+    private var clickInside: Any?
 
     init(store: Store, feeds: Feeds, actions: BarActions) {
         panel = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 496, height: 56), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -592,6 +931,33 @@ final class BarController {
         host.sizingOptions = [.intrinsicContentSize]
         panel.contentView = host
         ui.window = panel
+        // Clicking inside the bar but not on the item being edited ends the edit.
+        clickInside = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, event.window === self.panel,
+                      self.ui.editingGoal != nil || self.ui.editingTask != nil else { return }
+                let p = event.locationInWindow
+                let pt = CGPoint(x: p.x, y: self.host.bounds.height - p.y)   // SwiftUI coords are top-down
+                guard !self.ui.editingFrame.insetBy(dx: -2, dy: -2).contains(pt) else { return }
+                let goal = self.ui.editingGoal, task = self.ui.editingTask
+                self.panel.makeFirstResponder(nil)   // lets the field save and close normally
+                DispatchQueue.main.async {
+                    // only clear the one we were editing (the click may have opened a different one)
+                    if self.ui.editingGoal == goal { self.ui.editingGoal = nil }
+                    if self.ui.editingTask == task { self.ui.editingTask = nil }
+                }
+            }
+            return event
+        }
+        // Clicking anywhere outside Blobby folds the bar back up.
+        clickOutside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.ui.expanded else { return }
+                self.ui.expanded = false
+                self.ui.editingGoal = nil
+                self.ui.editingTask = nil
+            }
+        }
 
         store.objectWillChange.map { _ in () }
             .merge(with: ui.objectWillChange.map { _ in () })

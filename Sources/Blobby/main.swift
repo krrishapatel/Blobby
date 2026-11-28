@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             extend: { [weak self] m in self?.engine.extend(minutes: m) }
         ))
         engine.onTimeUp = { [weak self] in self?.bar.expand() }
+        engine.onNudgeTap = { [weak self] in self?.bar.ui.tab = .today; self?.bar.expand() }
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "drop.fill", accessibilityDescription: "Blobby")

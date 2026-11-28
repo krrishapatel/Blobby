@@ -8,6 +8,15 @@ final class Engine {
     let bridge = BrowserBridge()
     var onTimeUp: (() -> Void)?
     var nextUp: (() -> String?)?
+    var onNudgeTap: (() -> Void)?
+
+    // not-locked-in watcher: long stretches on feeds/TV get a gentle "wanna lock in?"
+    private var funSince: Date?
+    private var funLastSeen = Date.distantPast
+    private var funLabel = ""
+    private var lastNudge = Date.distantPast
+    private var watchTick = 0
+    static let nudgeAfter: TimeInterval = 15 * 60
 
     private var timer: Timer?
     private var hostID = ""            // app + site you're on
@@ -62,7 +71,11 @@ final class Engine {
         store.startSession(goal: goal, end: end)
         resetTracking()
         blob.showHome()
-        blob.say(.happy, "locked in on \(Rules.short(goal)) ✨ I'm watching 👀", for: 3.5)
+        if let g = store.goals.randomElement() {
+            blob.say(.happy, "locked in on \(Rules.short(goal)) ✨ \(g.reminder)", for: 5)
+        } else {
+            blob.say(.happy, "locked in on \(Rules.short(goal)) ✨ I'm watching 👀", for: 3.5)
+        }
     }
 
     func endSession() {
@@ -78,6 +91,7 @@ final class Engine {
     }
 
     private func resetTracking() {
+        funSince = nil; lastNudge = Date()
         hostID = ""; peekedID = nil; pendingApproval = nil
         switches = []; offenses = []; usage = [:]
         idleOut = false; awayPending = 0
@@ -98,7 +112,7 @@ final class Engine {
     // MARK: loop
 
     private func tick() {
-        guard let s = store.state.session else { return }
+        guard let s = store.state.session else { watchWhileNotLockedIn(); return }
 
         // Time's up always wins, even mid-grab or while a tab read is slow.
         if s.isTimeUp, !s.timeUpAsked {
@@ -247,8 +261,11 @@ final class Engine {
             self.acting = false
             self.hostID = ""
             self.peekedID = nil
+            let goal = self.store.goals.randomElement()
             if strikes >= 3 {
-                self.blob.sitCenter(.grumpy, "that's \(strikes) in 10 min… 😤 I'm sitting right here", for: 15)
+                self.blob.sitCenter(.grumpy, "that's \(strikes) in 10 min… 😤 " + (goal?.reminder ?? "I'm sitting right here"), for: 15)
+            } else if strikes == 2, let goal {
+                self.blob.say(.calm, goal.reminder, for: 5)
             } else if let line {
                 self.blob.say(.calm, line, for: 2.5)
             } else {
@@ -269,11 +286,58 @@ final class Engine {
         }
         if now.timeIntervalSince(lastCheer) >= Self.cheerEvery {
             lastCheer = now
-            blob.say(.happy, Self.cheers.randomElement()!, for: 4)
+            // every so often, a goal instead of a generic cheer
+            if let g = store.goals.randomElement(), Int.random(in: 0..<3) == 0 {
+                blob.say(.happy, g.reminder, for: 5)
+            } else {
+                blob.say(.happy, Self.cheers.randomElement()!, for: 4)
+            }
         }
     }
 
+    /// Every 5s while not locked in: are you on Instagram / TV / YouTube, and for how long?
+    private func watchWhileNotLockedIn() {
+        watchTick += 1
+        if querying, Date().timeIntervalSince(queryStarted) > 5 { querying = false; queryToken += 1 }
+        guard watchTick % 5 == 0, !querying, let app = NSWorkspace.shared.frontmostApplication else { return }
+        let bid = app.bundleIdentifier ?? "", name = app.localizedName ?? bid
+        if BrowserBridge.isBrowser(bid) {
+            querying = true; queryStarted = Date(); queryToken += 1
+            let token = queryToken
+            bridge.activeTab(bid) { [weak self] info in
+                guard let self, token == self.queryToken else { return }
+                self.querying = false
+                self.noteDistraction(Ctx(bundleID: bid, appName: name, url: info.url, title: info.title, isBrowser: true))
+            }
+        } else {
+            noteDistraction(Ctx(bundleID: bid, appName: name, url: nil, title: nil, isBrowser: false))
+        }
+    }
+
+    private func noteDistraction(_ ctx: Ctx) {
+        guard store.state.session == nil, let label = Rules.distractionLabel(ctx) else { return }
+        let now = Date()
+        // a short break (< 2 min) doesn't reset the clock
+        if funSince == nil || now.timeIntervalSince(funLastSeen) > 120 { funSince = now; funLabel = label }
+        funLastSeen = now
+        guard let since = funSince else { return }
+        let spent = now.timeIntervalSince(since)
+        guard spent >= Self.nudgeAfter, now.timeIntervalSince(lastNudge) >= Self.nudgeAfter else { return }
+        lastNudge = now
+        let today = store.state.tasks.first { !$0.done }?.text
+        let later = (store.laterDue().first ?? store.backlog.first)?.text
+        let ask = today.map { "lock in on \(Rules.short($0))? tap me" }
+            ?? later.map { "nothing on today, wanna pull in \(Rules.short($0))? tap me" }
+            ?? "wanna lock in? tap me"
+        blob.nudge("\(Int(spent / 60)) min on \(funLabel) 👀 " + ask)
+    }
+
     private func blobTapped() {
+        if store.state.session == nil {   // tapped a "wanna lock in?" nudge
+            blob.hide()
+            onNudgeTap?()
+            return
+        }
         if let host = pendingApproval, blob.isPeeking {
             if store.state.session?.approvedHosts.contains(host) == false {
                 store.state.session?.approvedHosts.append(host)

@@ -29,7 +29,7 @@ Click "Connect Canvas or Ed" under Today, or the gear next to Today once connect
 - Canvas: enter your school's Canvas address (like `canvas.yourschool.edu`), then create a token under Canvas → Account → Settings → New access token and paste it in.
 - Ed Discussion (optional): create a token under edstem.org → Settings → API tokens and paste it in.
 
-Tokens are stored in the macOS Keychain. Every 30 minutes, assignments you haven't submitted appear in light text under the Today checklist, along with unread announcements. You can add one to Today, snooze it until the day before it's due, open it, or hide it.
+Tokens are saved in `~/Library/Application Support/Blobby/tokens.json`, readable only by your user account. Every 30 minutes, assignments you haven't submitted appear in light text under the Today checklist, along with unread announcements. You can add one to Today, snooze it until the day before it's due, open it, or hide it.
 
 ## Customize
 

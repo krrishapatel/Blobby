@@ -22,5 +22,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSAppleEventsUsageDescription</key><string>Blobby checks which tab you're on and closes the off-track ones.</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$APP" >/dev/null 2>&1
+# Ad-hoc sign with a fixed requirement (just the bundle id), so macOS keeps treating
+# each rebuild as the same app and doesn't re-ask for permissions.
+codesign --force --sign - -r='designated => identifier "local.blobby.focus"' "$APP" >/dev/null 2>&1
 echo "built $APP"
