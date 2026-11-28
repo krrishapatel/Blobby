@@ -19,6 +19,7 @@ final class BarUI: ObservableObject {
     @Published var showLater = false
     @Published var showConnect = false
     @Published var tab: Tab = .today
+    @Published var focusRequest = 0   // bumped by ⌃⌥B to put the cursor in the main field
     @Published var editingTask: UUID?
     var editingFrame: CGRect = .zero    // where the item being edited is, in window coords
     @Published var editingGoal: UUID?   // published so the bar resizes when the extra line appears
@@ -91,6 +92,8 @@ struct GoalsBarView: View {
     @State private var draggingGoal: UUID?
     @State private var newGoal = ""
     @State private var newLater = ""
+    @FocusState private var mainField: MainField?
+    enum MainField: Hashable { case lockIn, addToday }
     @State private var hovered: UUID?   // row under the mouse: only it shows its ✕
     @FocusState private var goalFocus: GoalField?
     enum GoalField: Hashable { case text(UUID), why(UUID) }
@@ -110,6 +113,11 @@ struct GoalsBarView: View {
         .padding(8)
         .frame(width: ui.expanded ? 450 : nil)
         .tint(Palette.stroke)   // pink typing cursor and accents instead of system blue
+        .onChange(of: ui.focusRequest) {
+            ui.tab = .today
+            // not locked in → "what are you locking in on?"; locked in → "add something for today"
+            DispatchQueue.main.async { mainField = store.state.session == nil ? .lockIn : .addToday }
+        }
     }
 
     // MARK: collapsed: just the blob (sleepy when idle, ring = time left when locked in)
@@ -347,6 +355,7 @@ struct GoalsBarView: View {
             Text("What are you locking in on?").font(.system(size: 14, weight: .semibold, design: .rounded))
             HStack {
                 TextField("exam, homework, interview prep…", text: $goalText)
+                    .focused($mainField, equals: .lockIn)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(startFromField)
                 Picker("", selection: $minutes) {
@@ -358,6 +367,14 @@ struct GoalsBarView: View {
                 .labelsHidden().frame(width: 96)
                 Button("Lock in", action: startFromField)
                     .disabled(goalText.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if store.focusShortcutsMissing {
+                HStack(spacing: 4) {
+                    Text("Want your phone silenced while you're locked in?").font(.caption).foregroundStyle(.tertiary)
+                    Button("Set it up") { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Shortcuts.app")) }
+                        .buttonStyle(.link).font(.caption)
+                        .help("Make two shortcuts named “Blobby Focus On” and “Blobby Focus Off” (Set Focus → Do Not Disturb on/off)")
+                }
             }
             let kws = Keywords.extract(goalText)
             if !kws.isEmpty {
@@ -718,9 +735,8 @@ struct GoalsBarView: View {
                 ForEach(shown) { t in
                     HStack(alignment: .top, spacing: 8) {
                         // plain tap target (not a Button) so a drag can start here too
-                        Image(systemName: t.done ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 14))
-                            .foregroundStyle(t.done ? Palette.stroke : Color.secondary)
+                        PinkRing(done: t.done)
+                            .padding(.top, 1)
                             .contentShape(Rectangle())
                             .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { store.toggle(t.id) } }
                         if ui.editingTask == t.id && !t.done {
@@ -767,6 +783,7 @@ struct GoalsBarView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "plus").font(.system(size: 12)).foregroundStyle(.tertiary)
                     TextField("Add something for today", text: $newTask)
+                        .focused($mainField, equals: .addToday)
                         .textFieldStyle(.plain).font(.system(size: 13))
                         .onSubmit {
                             let t = newTask.trimmingCharacters(in: .whitespaces)
@@ -817,6 +834,26 @@ struct NotesResizeEdge: View {
                     }
                     .onEnded { _ in startHeight = nil }
             )
+    }
+}
+
+/// Today checkbox: pink ring that fills pink with a white check, with a little pop.
+struct PinkRing: View {
+    var done: Bool
+    var body: some View {
+        ZStack {
+            Circle().fill(done ? Palette.stroke : Color.clear)
+            Circle().stroke(Palette.stroke, lineWidth: 1.6)
+            if done {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 8, weight: .heavy))
+                    .foregroundStyle(.white)
+                    .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .frame(width: 15, height: 15)
+        .scaleEffect(done ? 1.0 : 0.95)
+        .animation(.spring(response: 0.25, dampingFraction: 0.5), value: done)
     }
 }
 
@@ -992,4 +1029,10 @@ final class BarController {
     func show() { panel.orderFrontRegardless() }
     func toggle() { panel.isVisible ? panel.orderOut(nil) : show() }
     func expand() { ui.expanded = true; show(); panel.makeKey() }
+    /// ⌃⌥B: open the bar (or close it if it's already open) with the cursor ready to type.
+    func hotKeyPressed() {
+        if ui.expanded && panel.isKeyWindow { ui.expanded = false; return }
+        expand()
+        ui.focusRequest += 1
+    }
 }

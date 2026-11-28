@@ -145,9 +145,9 @@ struct BlobView: View {
                     let amp: Double = model.walking ? 0.09 : (model.mood == .tapping ? 0.07 : 0.04)
                     let s = sin(t * speed)
                     JellyFace(mood: model.mood)
-                        .frame(width: 92, height: 81)
+                        .frame(width: 40, height: 35)
                         .scaleEffect(x: 1 + amp * s, y: 1 - amp * s, anchor: .bottom)
-                        .offset(y: model.walking ? -abs(s) * 7 : 0)
+                        .offset(y: model.walking ? -abs(s) * 4 : 0)
                 }
                 if let label = model.tabLabel {
                     TabChip(label: label)
@@ -156,7 +156,7 @@ struct BlobView: View {
                         .opacity(model.tossing ? 0 : 1)
                 }
             }
-            .frame(height: 95, alignment: .bottom)
+            .frame(height: 56, alignment: .bottom)
         }
         .frame(width: BlobController.size.width, height: BlobController.size.height, alignment: .bottom)
         .contentShape(Rectangle())
@@ -204,7 +204,7 @@ final class BlobController {
         let m = NSEvent.mouseLocation
         return NSScreen.screens.first { NSMouseInRect(m, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
     }
-    private var home: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.maxX - size.width + 40, y: v.minY - 50) }
+    private var home: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.maxX - size.width + 70, y: v.minY + 4) }
     private var peekSpot: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.maxX - size.width + 10, y: v.minY + 2) }
     private var center: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.midX - size.width / 2, y: v.midY - size.height / 2) }
     private var topCenter: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.midX - size.width / 2, y: v.maxY - size.height - 60) }

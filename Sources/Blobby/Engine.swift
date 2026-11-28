@@ -62,6 +62,7 @@ final class Engine {
         if let s = store.state.session {
             if s.keywords.isEmpty { store.state.session?.keywords = Keywords.extract(s.goal) }
             blob.showHome()
+            FocusSync.turnOn()
         }
     }
 
@@ -70,6 +71,7 @@ final class Engine {
     func startSession(goal: String, end: Date?) {
         store.startSession(goal: goal, end: end)
         resetTracking()
+        FocusSync.turnOn()   // phone goes quiet too (if the Shortcuts are set up)
         blob.showHome()
         if let g = store.goals.randomElement() {
             blob.say(.happy, "locked in on \(Rules.short(goal)) ✨ \(g.reminder)", for: 5)
@@ -81,6 +83,7 @@ final class Engine {
     func endSession() {
         flushAway()
         store.endSession()
+        FocusSync.turnOff()
         resetTracking()
         blob.cheer(nextUp?().map { "nice work 💗 next up: \(Rules.short($0))?" } ?? "nice work 💗", hold: 4.5) { [weak self] in self?.blob.hide() }
     }

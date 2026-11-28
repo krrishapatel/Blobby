@@ -98,6 +98,7 @@ struct SavedState: Codable {
 final class Store: ObservableObject {
     @Published var state: SavedState { didSet { scheduleSave() } }
     @Published var automationHint: String?
+    @Published var focusShortcutsMissing = false
 
     private var saveWork: DispatchWorkItem?
 
