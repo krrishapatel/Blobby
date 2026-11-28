@@ -92,7 +92,8 @@ enum Rules {
         "hulu.com", "disneyplus.com", "max.com", "twitch.tv", "pinterest.com", "snapchat.com", "threads.net",
         "tumblr.com", "amazon.com", "shein.com", "temu.com", "sephora.com", "9gag.com", "buzzfeed.com", "bereal.com",
         "primevideo.com", "peacocktv.com", "paramountplus.com", "crunchyroll.com", "tubitv.com", "pluto.tv",
-        "hbomax.com", "hotstar.com", "zee5.com", "kissasian.com", "dramacool.com"
+        "hbomax.com", "hotstar.com", "zee5.com", "kissasian.com", "dramacool.com",
+        "discord.com", "discord.gg", "discordapp.com"
     ]
     /// Your own extra blocked sites, one per line in ~/Library/Application Support/Blobby/blocked.txt
     /// (kept on your Mac, not in the code).
@@ -126,7 +127,7 @@ enum Rules {
         "docs.google.com", "drive.google.com", "notion.so", "github.com", "gitlab.com", "stackoverflow.com",
         "stackexchange.com", "overleaf.com", "localhost", "127.0.0.1", "postgresql.org", "w3schools.com",
         "geeksforgeeks.org", "developer.mozilla.org", "wolframalpha.com", "desmos.com", "colab.research.google.com",
-        "quizlet.com"
+        "quizlet.com", "meet.google.com", "zoom.us", "teams.microsoft.com", "webex.com"
     ]
     static let email = ["mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com", "mail.yahoo.com", "icloud.com"]
     static let video = ["youtube.com", "youtu.be"]
@@ -135,9 +136,13 @@ enum Rules {
     static let limitedApps: [String: String] = [
         "com.spotify.client": "music", "com.apple.Music": "music",
         "com.apple.MobileSMS": "messages", "net.whatsapp.WhatsApp": "messages",
-        "ru.keepcoder.Telegram": "messages", "com.apple.FaceTime": "messages"
+        "ru.keepcoder.Telegram": "messages"
     ]
-    static let blockApps: Set<String> = ["com.hnc.Discord", "com.apple.TV", "com.valvesoftware.steam", "com.apple.Photos"]
+    static let blockApps: Set<String> = ["com.hnc.Discord", "com.apple.TV", "com.valvesoftware.steam", "com.apple.Photos", "com.apple.FaceTime"]
+    /// Call apps: left alone while you're on a call (mic in use).
+    static let callApps: Set<String> = ["com.apple.FaceTime"]
+    /// AI chat apps: like ChatGPT/Claude in the browser, you get asked; tap the blob if it's for your task.
+    static let aiApps: Set<String> = ["com.anthropic.claudefordesktop", "com.openai.chat", "com.google.GeminiMacOS", "ai.perplexity.mac"]
     static let conditionalApps: Set<String> = [
         "com.apple.mail", "com.microsoft.Outlook", "com.readdle.smartemail-Mac", "com.superhuman.electron",
         "com.tinyspeck.slackmacgap"
@@ -160,8 +165,12 @@ enum Rules {
         let keywordHit = Keywords.firstMatch(in: c.haystack, s.keywords) != nil
 
         guard c.isBrowser else {
+            if s.approvedHosts.contains(c.bundleID) { return .allowed }   // you tapped "it's for my task"
             if let key = limitedApps[c.bundleID] { return keywordHit ? .allowed : .limited(key: key) }
             if blockApps.contains(c.bundleID) { return .block(line: "\(c.appName)?? not during \(goal) 🙅") }
+            if aiApps.contains(c.bundleID) {
+                return keywordHit ? .allowed : .warn(grace: 60, line: "is \(c.appName) for \(goal)? tap me if yes")
+            }
             if conditionalApps.contains(c.bundleID) {
                 return keywordHit ? .allowed : .warn(grace: 12, line: "📭 is this about \(goal)? tap me if yes")
             }
@@ -366,6 +375,18 @@ enum SelfTest {
         check("daily: 'every day' / 'daily' recognized", "reading every day".range(of: #"\s*\b(every ?day|daily)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
               && "ai work daily".range(of: #"\s*\b(every ?day|daily)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
               && "dailymotion clip".range(of: #"\s*\b(every ?day|daily)\b"#, options: [.regularExpression, .caseInsensitive]) == nil)
+        check("apps: facetime blocked, claude app asks, approved claude allowed",
+              Rules.classify(app("com.apple.FaceTime"), session: s).kind == "block"
+              && Rules.classify(app("com.anthropic.claudefordesktop"), session: s).kind == "warn"
+              && Rules.classify(app("com.anthropic.claudefordesktop"), session: { var x = s; x.approvedHosts = ["com.anthropic.claudefordesktop"]; return x }()).kind == "allowed")
+        check("calls: meet + zoom allowed, discord still blocked",
+              Rules.classify(web("https://meet.google.com/abc-defg-hij", "Meet"), session: s).kind == "allowed"
+              && Rules.classify(web("https://us02web.zoom.us/j/123", "Zoom"), session: s).kind == "allowed"
+              && Rules.classify(app("us.zoom.xos"), session: s).kind == "allowed"
+              && Rules.classify(app("com.hnc.Discord"), session: s).kind == "block")
+        check("discord web: closes even if the page mentions your task",
+              Rules.classify(web("https://discord.com/channels/1/2", "BIO 2100 study server"), session: s).kind == "block"
+              && Rules.closeInBackground(web("https://discord.com/channels/1/2", "general"), session: s, pipShowing: false))
         check("canvas url normalize", Feeds.normalize("canvas.example.edu/courses/1") == "https://canvas.example.edu")
 
         print(fails == 0 ? "all passed" : "\(fails) failed")

@@ -235,11 +235,10 @@ final class BlobController {
         if let c = customHome { return c }
         let v = screen.visibleFrame; return NSPoint(x: v.maxX - size.width + 10, y: v.minY + 2)
     }
+    /// Where you dragged it. Resets when Blobby restarts (back to the corner).
+    private var dragHome: NSPoint?
     private var customHome: NSPoint? {
-        let d = UserDefaults.standard
-        guard d.object(forKey: "blobHomeX") != nil else { return nil }
-        let p = NSPoint(x: d.double(forKey: "blobHomeX"), y: d.double(forKey: "blobHomeY"))
-        // forget it if that spot isn't on any screen anymore (e.g. monitor unplugged)
+        guard let p = dragHome else { return nil }
         let blobPoint = NSPoint(x: p.x + size.width / 2, y: p.y + 20)
         return NSScreen.screens.contains { NSPointInRect(blobPoint, $0.frame) } ? p : nil
     }
@@ -257,8 +256,7 @@ final class BlobController {
         } else {
             dragStart = nil
             model.walking = false
-            UserDefaults.standard.set(panel.frame.origin.x, forKey: "blobHomeX")
-            UserDefaults.standard.set(panel.frame.origin.y, forKey: "blobHomeY")
+            dragHome = panel.frame.origin
         }
     }
 

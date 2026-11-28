@@ -129,7 +129,10 @@ final class Engine {
 
     // MARK: loop
 
+    static let debug = ProcessInfo.processInfo.environment["BLOBBY_DEBUG"] != nil
+
     private func tick() {
+        if Self.debug, store.state.session != nil { NSLog("blobby tick acting=\(acting) querying=\(querying) sideBusy=\(sideBusy)") }
         newDayCleanup()
         morningCheck()
         announceScheduled()
@@ -146,7 +149,7 @@ final class Engine {
         }
 
         sideTick += 1
-        if sideTick % 5 == 0 { sideCheck(s) }
+        if sideTick % 5 == 0 { closeBlockedAppsInBackground(s); sideCheck(s) }
 
         // A tab read that hangs (e.g. macOS permission popup open) shouldn't freeze the blob forever.
         if querying, Date().timeIntervalSince(queryStarted) > 5 { querying = false; queryToken += 1 }
@@ -216,6 +219,12 @@ final class Engine {
         }
 
         let t = now.timeIntervalSince(since)
+        // on a call → don't touch FaceTime/Discord
+        if Rules.callApps.contains(ctx.bundleID) && CallDetect.micInUse() {
+            if peekedID == id { peekedID = nil; blob.goHome() }
+            return
+        }
+        if Self.debug { NSLog("blobby eval \(ctx.bundleID) host=\(ctx.host ?? "-") verdict=\(Rules.classify(ctx, session: s).kind) t=\(Int(t))") }
         switch Rules.classify(ctx, session: s) {
         case .allowed:
             if peekedID == id { peekedID = nil; pendingApproval = nil; blob.goHome() }
@@ -276,6 +285,23 @@ final class Engine {
         }
     }
 
+    /// FaceTime / Discord / TV showing on screen behind what you're doing → hide them.
+    /// FaceTime / Discord / TV / Steam / Photos open behind what you're doing → quit them.
+    private func closeBlockedAppsInBackground(_ s: Session) {
+        guard !acting else { return }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let onCall = CallDetect.micInUse()
+        for app in NSWorkspace.shared.runningApplications {
+            guard let id = app.bundleIdentifier, Rules.blockApps.contains(id), !s.approvedHosts.contains(id),
+                  app.processIdentifier != front else { continue }
+            if onCall && Rules.callApps.contains(id) { continue }   // FaceTime call in progress
+            let name = app.localizedName ?? id
+            app.terminate()
+            bump(name)
+            blob.say(.calm, "closed \(name) 👋", for: 3)
+        }
+    }
+
     private func finishSideCheck(_ toClose: [(String, [BrowserBridge.TabRef])], pip: (owner: String, frame: NSRect)?) {
         guard store.state.session != nil, !toClose.isEmpty, !acting else {
             sideBusy = false
@@ -331,8 +357,10 @@ final class Engine {
                     self.store.state.later.insert(LaterItem(url: url, title: ctx.title ?? url), at: 0)
                     if self.store.state.later.count > 50 { self.store.state.later.removeLast() }
                 }
-            } else if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
-                NSRunningApplication(processIdentifier: pid)?.hide()
+            } else if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                      let app = NSRunningApplication(processIdentifier: pid) {
+                // blocked apps (FaceTime, Discord, TV…) get closed; time-limited ones (Spotify, Messages) just hidden
+                if let id = app.bundleIdentifier, Rules.blockApps.contains(id) { app.terminate() } else { app.hide() }
             }
         }, done: { [weak self] in
             guard let self else { return }

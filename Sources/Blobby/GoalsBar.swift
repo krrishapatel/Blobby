@@ -514,10 +514,6 @@ struct GoalsBarView: View {
                     .textFieldStyle(.plain).font(.caption).frame(width: 80)
                     .onSubmit { store.addKeyword(newKeyword); newKeyword = "" }
             }
-            if !s.approvedHosts.isEmpty {
-                Text("You okayed: " + s.approvedHosts.joined(separator: ", "))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             HStack {
                 Text("Blob stepped in \(s.stats.interventions)×").font(.caption).foregroundStyle(.secondary)
                 Spacer()

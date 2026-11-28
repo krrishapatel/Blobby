@@ -1,6 +1,24 @@
 import AppKit
 import Carbon
 import ServiceManagement
+import CoreAudio
+
+/// "On a call?" = the microphone is being used by something (FaceTime, Discord, Zoom, Meet…).
+enum CallDetect {
+    static func micInUse() -> Bool {
+        var device = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &device) == noErr else { return false }
+        var running: UInt32 = 0
+        size = UInt32(MemoryLayout<UInt32>.size)
+        addr.mSelector = kAudioDevicePropertyDeviceIsRunningSomewhere
+        guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &running) == noErr else { return false }
+        return running != 0
+    }
+}
 
 /// Start Blobby when you log in.
 enum LoginItem {
