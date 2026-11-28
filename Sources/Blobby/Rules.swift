@@ -90,8 +90,21 @@ enum Rules {
     static let hardBlock = [
         "instagram.com", "tiktok.com", "x.com", "twitter.com", "facebook.com", "reddit.com", "netflix.com",
         "hulu.com", "disneyplus.com", "max.com", "twitch.tv", "pinterest.com", "snapchat.com", "threads.net",
-        "tumblr.com", "amazon.com", "shein.com", "temu.com", "sephora.com", "9gag.com", "buzzfeed.com", "bereal.com"
+        "tumblr.com", "amazon.com", "shein.com", "temu.com", "sephora.com", "9gag.com", "buzzfeed.com", "bereal.com",
+        "primevideo.com", "peacocktv.com", "paramountplus.com", "crunchyroll.com", "tubitv.com", "pluto.tv",
+        "hbomax.com", "hotstar.com", "zee5.com", "kissasian.com", "dramacool.com"
     ]
+    /// Your own extra blocked sites, one per line in ~/Library/Application Support/Blobby/blocked.txt
+    /// (kept on your Mac, not in the code).
+    static let extraBlocked: [String] = {
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Blobby/blocked.txt")
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        return text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+    }()
+
     static let jobs = [
         "linkedin.com", "joinhandshake.com", "indeed.com", "glassdoor.com", "wellfound.com", "levels.fyi",
         "simplify.jobs", "greenhouse.io", "lever.co", "myworkdayjobs.com", "workday.com", "ziprecruiter.com",
@@ -165,7 +178,7 @@ enum Rules {
             return .allowed
         }
 
-        if matches(host, hardBlock) { return .block(line: "\(host)?? nope, not during \(goal) 🙅") }
+        if matches(host, hardBlock + extraBlocked) { return .block(line: "\(host)?? nope, not during \(goal) 🙅") }
         if matches(host, ["youtube.com"]), c.path.hasPrefix("/shorts") { return .block(line: "shorts?? absolutely not 🙅") }
         if matches(host, jobs) {
             return isCareerGoal(s.goal) ? .allowed : .block(line: "job hunting can wait ✋ back to \(goal)")
@@ -190,10 +203,25 @@ enum Rules {
     static func distractionLabel(_ c: Ctx) -> String? {
         if c.isBrowser {
             guard let host = c.host else { return nil }
-            if matches(host, hardBlock) || matches(host, video) { return host }
+            if matches(host, hardBlock + extraBlocked) || matches(host, video) { return host }
             return nil
         }
         return tvApps.contains(c.bundleID) || blockApps.contains(c.bundleID) ? c.appName : nil
+    }
+
+    /// For background tabs during a lock-in: blocked sites always go; video sites go when a video is floating
+    /// in picture-in-picture (unless the tab mentions your task, like a lecture).
+    static func closeInBackground(_ c: Ctx, session s: Session, pipShowing: Bool) -> Bool {
+        guard let host = c.host else { return false }
+        if case .block = classify(c, session: s) { return true }
+        guard pipShowing, Keywords.firstMatch(in: c.haystack, s.keywords) == nil, !s.approvedHosts.contains(host) else { return false }
+        if matches(host, video) || matches(host, hardBlock + extraBlocked) { return true }
+        // unknown streaming sites: off-topic tabs that look like a show/movie page
+        if case .warn = classify(c, session: s) {
+            let streamy = ["watch", "episode", "season", "movie", "series", "stream", "/ep-", "/ep/", "drama", "anime"]
+            return streamy.contains { c.haystack.contains($0) }
+        }
+        return false
     }
 
     static let readingApps: Set<String> = ["com.apple.Preview", "com.adobe.Reader", "com.apple.iBooksX", "us.zoom.xos", "net.sourceforge.skim-app.skim"]
@@ -313,6 +341,15 @@ enum SelfTest {
         check("due: 'tmrw'", tmrw.text == "do laundry" && Calendar.current.component(.day, from: tmrw.date!) == 29)
         let plain = DueParse.parse("money stuff and sunscreen", now: sat)
         check("due: no false matches (money, sunscreen)", plain.date == nil && plain.text == "money stuff and sunscreen")
+        func bg(_ url: String, _ title: String, pip: Bool) -> Bool {
+            Rules.closeInBackground(web(url, title), session: s, pipShowing: pip)
+        }
+        check("side: instagram tab always closes", bg("https://www.instagram.com/", "Instagram", pip: false))
+        check("side: netflix/primevideo close", bg("https://www.netflix.com/watch/1", "Netflix", pip: false) && bg("https://www.primevideo.com/x", "Prime", pip: false))
+        check("side: youtube only closes when a video is floating", !bg("https://www.youtube.com/watch?v=1", "vlog", pip: false) && bg("https://www.youtube.com/watch?v=1", "vlog", pip: true))
+        check("side: lecture video mentioning the class stays", !bg("https://www.youtube.com/watch?v=2", "BIO 2100 Lecture 4", pip: true))
+        check("side: unknown streaming site closes while a video floats", bg("https://somestream.to/watch/show-s1-episode-3", "Show S1 E3", pip: true) && !bg("https://somestream.to/watch/show-s1-episode-3", "Show S1 E3", pip: false))
+        check("side: docs tab stays", !bg("https://docs.google.com/document/d/1", "notes", pip: true))
         check("canvas url normalize", Feeds.normalize("canvas.example.edu/courses/1") == "https://canvas.example.edu")
 
         print(fails == 0 ? "all passed" : "\(fails) failed")

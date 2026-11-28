@@ -36,6 +36,8 @@ final class Engine {
     private var idleOut = false
     private var awayPending: Double = 0
     private var lastCtx: Ctx?
+    private var sideTick = 0
+    private var sideBusy = false
     private var lastCheer = Date()
     private var saidHalfway = false
 
@@ -131,6 +133,9 @@ final class Engine {
             onTimeUp?()
             return
         }
+
+        sideTick += 1
+        if sideTick % 5 == 0 { sideCheck(s) }
 
         // A tab read that hangs (e.g. macOS permission popup open) shouldn't freeze the blob forever.
         if querying, Date().timeIntervalSince(queryStarted) > 5 { querying = false; queryToken += 1 }
@@ -236,6 +241,59 @@ final class Engine {
                 blob.peek(.mad, line, clickable: false)
             }
         }
+    }
+
+    /// Things on the side while you're locked in: a picture-in-picture show, or blocked sites in other tabs/windows.
+    private func sideCheck(_ s: Session) {
+        guard !sideBusy, !acting else { return }
+        let pip = WindowInfo.pictureInPicture()
+        sideBusy = true
+        let browsers = [BrowserBridge.chrome, BrowserBridge.safari]
+        var pending = browsers.count
+        var toClose: [(String, [BrowserBridge.TabRef])] = []
+        for b in browsers {
+            bridge.allTabs(b) { [weak self] tabs in
+                guard let self else { return }
+                let bad = tabs.filter { t in
+                    let ctx = Ctx(bundleID: b, appName: b, url: t.url, title: t.title, isBrowser: true)
+                    return Rules.closeInBackground(ctx, session: s, pipShowing: pip != nil)
+                }
+                if !bad.isEmpty { toClose.append((b, bad)) }
+                pending -= 1
+                if pending == 0 { self.finishSideCheck(toClose, pip: pip) }
+            }
+        }
+    }
+
+    private func finishSideCheck(_ toClose: [(String, [BrowserBridge.TabRef])], pip: (owner: String, frame: NSRect)?) {
+        guard store.state.session != nil, !toClose.isEmpty, !acting else {
+            sideBusy = false
+            // system PiP (Safari/TV) with nothing to close in a browser: hide the TV app if that's the source
+            if pip?.owner == "PIPAgent", let tv = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TV").first {
+                tv.hide()
+            }
+            return
+        }
+        acting = true
+        let first = toClose[0].1[0]
+        let label = URL(string: first.url)?.host?.replacingOccurrences(of: "www.", with: "") ?? "that"
+        bump(label)
+        // walk to the floating video if there is one, otherwise just do it from the corner
+        let target = pip.map { NSPoint(x: $0.frame.midX, y: $0.frame.maxY - 10) }
+        blob.grab(at: target, label: label, perform: { [weak self] in
+            guard let self else { return }
+            for (b, tabs) in toClose {
+                self.bridge.close(b, tabs: tabs) { _ in }
+                for t in tabs {
+                    self.store.state.later.insert(LaterItem(url: t.url, title: t.title.isEmpty ? t.url : t.title), at: 0)
+                }
+            }
+        }, done: { [weak self] in
+            guard let self else { return }
+            self.acting = false
+            self.sideBusy = false
+            self.blob.say(.calm, pip != nil ? "no shows on the side 🙅 back to it" : "closed \(label) in the background 👀", for: 3)
+        })
     }
 
     /// Blob walks over and closes the tab (or hides the app).
@@ -349,13 +407,13 @@ final class Engine {
         let left = store.todayTasks.filter { !$0.done }.count
         let tomorrowNames = store.dueTomorrow.map(\.text) + (canvasDueTomorrow?() ?? [])
         guard left > 0 || !tomorrowNames.isEmpty else {
-            if always { blob.nudge("🌙 nothing left today and nothing due tomorrow 💗") }
+            if always { blob.nudge("🌙 nothing left today, nothing due tomorrow") }
             return
         }
         var parts: [String] = []
         if left > 0 { parts.append("\(left) left today") }
         if !tomorrowNames.isEmpty {
-            parts.append("\(tomorrowNames.count) due tomorrow (\(Rules.short(tomorrowNames[0])))")
+            parts.append("\(tomorrowNames.count) due tomorrow")
         }
         let msg = "🌙 " + parts.joined(separator: ", ")
         if store.state.session == nil {

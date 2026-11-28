@@ -124,7 +124,7 @@ struct BlobView: View {
     var onTap: () -> Void
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 1) {
             Spacer(minLength: 0)
             if let b = model.bubble {
                 Text(b)
@@ -156,7 +156,7 @@ struct BlobView: View {
                         .opacity(model.tossing ? 0 : 1)
                 }
             }
-            .frame(height: 56, alignment: .bottom)
+            .frame(height: 40, alignment: .bottom)
         }
         .frame(width: BlobController.size.width, height: BlobController.size.height, alignment: .bottom)
         .contentShape(Rectangle())

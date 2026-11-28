@@ -853,7 +853,7 @@ struct GoalsBarView: View {
         let shown = ordered   // always show every Today item
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text("Today").font(.system(size: 14, weight: .semibold, design: .rounded))
+                Text("get done today").font(.system(size: 14, weight: .semibold, design: .rounded))
                 if !ordered.isEmpty {
                     Text("\(done.count)/\(ordered.count) done").font(.caption).foregroundStyle(.secondary)
                 }

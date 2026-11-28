@@ -33,7 +33,7 @@ Tokens are saved in `~/Library/Application Support/Blobby/tokens.json`, readable
 
 ## Customize
 
-The blocked, allowed and time-limited sites and apps, and all the timings, are in `Sources/Blobby/Rules.swift`. Change them to fit how you work, then check the rules with:
+The blocked, allowed and time-limited sites and apps, and all the timings, are in `Sources/Blobby/Rules.swift`. Change them to fit how you work. To block extra sites without touching the code, list them one per line in `~/Library/Application Support/Blobby/blocked.txt`. Check the rules with:
 
 ```bash
 ./build/Blobby --selftest

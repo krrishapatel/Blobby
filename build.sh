@@ -19,6 +19,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>0.1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>local.blobby.focus</string>
+    <key>CFBundleURLSchemes</key><array><string>blobby</string></array>
+  </dict></array>
   <key>NSAppleEventsUsageDescription</key><string>Blobby checks which tab you're on and closes the off-track ones.</string>
 </dict></plist>
 PLIST

@@ -63,6 +63,50 @@ final class BrowserBridge {
         }
     }
 
+    struct TabRef { var window: Int; var tab: Int; var url: String; var title: String }
+
+    /// Every tab in every window, but only if that browser is already running (never launches it).
+    func allTabs(_ id: String, done: @escaping ([TabRef]) -> Void) {
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty == false else { done([]); return }
+        let app = id == Self.safari ? "Safari" : "Google Chrome"
+        let titleProp = id == Self.safari ? "name" : "title"
+        let src = """
+        tell application "\(app)"
+          set out to ""
+          repeat with w from 1 to count of windows
+            repeat with t from 1 to count of tabs of window w
+              set out to out & w & tab & t & tab & (URL of tab t of window w) & tab & (\(titleProp) of tab t of window w) & linefeed
+            end repeat
+          end repeat
+          return out
+        end tell
+        """
+        queue.async {
+            let out = Self.run(src).out ?? ""
+            let tabs: [TabRef] = out.components(separatedBy: "\n").compactMap { line in
+                let f = line.components(separatedBy: "\t")
+                guard f.count >= 3, let w = Int(f[0]), let t = Int(f[1]) else { return nil }
+                return TabRef(window: w, tab: t, url: f[2], title: f.count > 3 ? f[3] : "")
+            }
+            DispatchQueue.main.async { done(tabs) }
+        }
+    }
+
+    /// Close these tabs (highest index first so the others don't shift), each only if its URL still matches.
+    func close(_ id: String, tabs: [TabRef], done: @escaping (Int) -> Void) {
+        let app = id == Self.safari ? "Safari" : "Google Chrome"
+        let sorted = tabs.sorted { ($0.window, $0.tab) > ($1.window, $1.tab) }
+        queue.async {
+            var closed = 0
+            for t in sorted {
+                let esc = t.url.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                let src = "tell application \"\(app)\" to if (URL of tab \(t.tab) of window \(t.window)) is \"\(esc)\" then close tab \(t.tab) of window \(t.window)"
+                if Self.run(src).error == nil { closed += 1 }
+            }
+            DispatchQueue.main.async { done(closed) }
+        }
+    }
+
     /// Closes the front tab only if it's still on `host` (you may have switched in the meantime).
     func closeTab(_ id: String, ifHost host: String?, done: @escaping (Bool) -> Void) {
         let read = Self.readScript(id), close = Self.closeScript(id)
@@ -88,6 +132,21 @@ enum WindowInfo {
                   let b = w[kCGWindowBounds as String] as? NSDictionary,
                   let r = CGRect(dictionaryRepresentation: b), r.width > 200, r.height > 150 else { continue }
             return NSRect(x: r.minX, y: primaryHeight - r.maxY, width: r.width, height: r.height)
+        }
+        return nil
+    }
+
+    /// A floating picture-in-picture video (Chrome's PiP window, or the system PiP used by Safari/TV).
+    static func pictureInPicture() -> (owner: String, frame: NSRect)? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        for w in list {
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            let layer = w[kCGWindowLayer as String] as? Int ?? 0
+            guard let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b) else { continue }
+            let videoSized = r.width >= 150 && r.width <= 1200 && r.height >= 90 && r.height <= 900
+            let isPiP = owner == "PIPAgent" || (["Google Chrome", "Safari"].contains(owner) && layer > 0 && videoSized)
+            if isPiP { return (owner, NSRect(x: r.minX, y: primaryHeight - r.maxY, width: r.width, height: r.height)) }
         }
         return nil
     }

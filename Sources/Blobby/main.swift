@@ -76,6 +76,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func resetBar() { bar.placeRight(); bar.show() }
     @objc func quit() { NSApp.terminate(nil) }
 
+    /// blobby://morning, blobby://night, blobby://lockin: handy for trying things from Terminal or Shortcuts.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            switch url.host {
+            case "morning": morningNow()
+            case "night": nightNow()
+            case "lockin": lockIn()
+            default: break
+            }
+        }
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
         loginMenuItem.state = LoginItem.isOn ? .on : .off
         // re-check in case you just made the Shortcuts
