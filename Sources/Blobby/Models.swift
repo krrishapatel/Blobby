@@ -51,6 +51,40 @@ struct Goal: Codable, Identifiable, Equatable {
     }
 }
 
+/// Picks which goal the blob brings up, so it fits what you're locked in on
+/// (studying → career/school goals, never a health goal).
+enum GoalMatch {
+    static let personal = ["skin", "skincare", "hair", "health", "water", "gym", "workout", "sleep", "diet",
+                           "eat", "food", "fitness", "run", "running", "self-care", "selfcare", "meditate", "body", "weight"]
+    static let ambition = ["internship", "job", "career", "full-time", "semester", "school", "grade", "gpa", "exam",
+                           "class", "learn", "learning", "self-learning", "skill", "skills", "ship", "app", "apps",
+                           "product", "products", "startup", "side-hustle", "hustle", "profit", "money", "markets",
+                           "investing", "finance", "quant", "trading", "interview", "resume", "degree", "coding",
+                           "build", "research", "offer", "company", "business"]
+
+    private static func words(_ s: String) -> Set<String> {
+        Set(s.lowercased().components(separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-")).inverted)
+            .filter { $0.count >= 3 })
+    }
+    private static func hits(_ w: Set<String>, _ list: [String]) -> Bool { !w.isDisjoint(with: list) }
+
+    /// nil = no goal fits this session (the blob just says its normal line).
+    static func pick(_ goals: [Goal], for session: String?) -> Goal? {
+        let sw = words(session ?? "")
+        let healthSession = hits(sw, personal)
+        let scored: [(Goal, Int)] = goals.compactMap { g in
+            let gw = words(g.text + " " + g.why)
+            let isPersonal = hits(gw, personal) && !hits(gw, ambition)
+            if isPersonal != healthSession { return nil }        // health goals only for health sessions, and vice versa
+            var score = 1 + 3 * sw.intersection(gw).count        // shared words matter most
+            if !healthSession && hits(gw, ambition) { score += 1 }
+            return (g, score)
+        }
+        guard let best = scored.map(\.1).max() else { return nil }
+        return scored.filter { $0.1 == best }.randomElement()?.0
+    }
+}
+
 struct SessionStats: Codable {
     var interventions = 0
     var awaySeconds: Double = 0
@@ -207,7 +241,56 @@ final class Store: ObservableObject {
     }
     func removeGoal(_ id: UUID) { state.goals = goals.filter { $0.id != id } }
 
-    func addTask(_ text: String) { state.tasks.append(TaskItem(text: text.lowercased())) }
+    /// Typing a day ("… monday", "… dec 3") schedules it: hidden from Today until then.
+    func addTask(_ text: String, parseDate: Bool = true) {
+        let p = parseDate ? DueParse.parse(text) : (text: text, date: nil)
+        let future = p.date.map { $0 >= Self.endOfToday() } ?? false
+        state.tasks.append(TaskItem(text: p.text.lowercased(), planned: future ? p.date : nil))
+    }
+    static func endOfToday(_ now: Date = Date()) -> Date {
+        Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now))!
+    }
+    /// Today's list (anything scheduled for a later day waits in Upcoming).
+    var todayTasks: [TaskItem] { state.tasks.filter { ($0.planned ?? .distantPast) < Self.endOfToday() } }
+    var upcomingTasks: [TaskItem] {
+        state.tasks.filter { !$0.done && ($0.planned ?? .distantPast) >= Self.endOfToday() }
+            .sorted { ($0.planned ?? .distantPast) < ($1.planned ?? .distantPast) }
+    }
+    func addTaskOnTop(_ text: String) {
+        let p = DueParse.parse(text)
+        let future = p.date.map { $0 >= Self.endOfToday() } ?? false
+        state.tasks.insert(TaskItem(text: p.text.lowercased(), planned: future ? p.date : nil), at: 0)
+    }
+    /// Everything dated after today: Today to-dos waiting for their day + Later items you planned.
+    var upcoming: [(item: TaskItem, fromLater: Bool)] {
+        let end = Self.endOfToday()
+        let later = backlog.filter { ($0.planned ?? .distantPast) >= end && !isInToday($0.id) }
+        return (upcomingTasks.map { ($0, false) } + later.map { ($0, true) })
+            .sorted { ($0.0.planned ?? .distantPast) < ($1.0.planned ?? .distantPast) }
+            .map { (item: $0.0, fromLater: $0.1) }
+    }
+    /// Today/Upcoming to-do → Later (no date). Already-linked Later items just get un-scheduled.
+    func moveTaskToLater(_ id: UUID) {
+        guard let t = state.tasks.first(where: { $0.id == id }) else { return }
+        removeTask(id)
+        if let from = t.fromLater { plan(from, nil) } else {
+            state.backlog = backlog + [TaskItem(text: t.text, added: Date())]
+        }
+    }
+    /// Everything due tomorrow (dated to-dos + planned Later items).
+    var dueTomorrow: [TaskItem] {
+        let cal = Calendar.current
+        return upcoming.map(\.item).filter { $0.planned.map { cal.isDateInTomorrow($0) } == true }
+    }
+    /// Night-time cleanup: push whatever's unfinished today to tomorrow.
+    func moveUnfinishedToTomorrow() {
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date()))!
+        let ids = Set(todayTasks.filter { !$0.done }.map(\.id))
+        for i in state.tasks.indices where ids.contains(state.tasks[i].id) { state.tasks[i].planned = tomorrow }
+    }
+    func planTask(_ id: UUID, _ day: Date?) {
+        if let i = state.tasks.firstIndex(where: { $0.id == id }) { state.tasks[i].planned = day }
+    }
     func toggle(_ id: UUID) {
         guard let i = state.tasks.firstIndex(where: { $0.id == id }) else { return }
         state.tasks[i].done.toggle()
@@ -252,6 +335,60 @@ final class Store: ObservableObject {
         state.session = nil
         state.recap = nil
         state.later.removeAll()
+    }
+}
+
+enum DueParse {
+    private static let weekdays: [(String, Int)] = [
+        ("sunday", 1), ("sun", 1), ("monday", 2), ("mon", 2), ("tuesday", 3), ("tues", 3), ("tue", 3),
+        ("wednesday", 4), ("weds", 4), ("wed", 4), ("thursday", 5), ("thurs", 5), ("thur", 5), ("thu", 5),
+        ("friday", 6), ("fri", 6), ("saturday", 7), ("sat", 7)]
+    private static let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+    /// "post on ed abt extra credit monday" → ("post on ed abt extra credit", next Monday)
+    /// Understands today/tonight, tomorrow/tmrw, weekdays (optionally "on"/"by"/"next"), "dec 3", "12/3".
+    static func parse(_ raw: String, now: Date = Date()) -> (text: String, date: Date?) {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: now)
+        var text = raw
+        var date: Date?
+
+        func take(_ pattern: String) -> [String]? {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }
+            let ns = text as NSString
+            guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
+            let groups = (0..<m.numberOfRanges).map { m.range(at: $0).location == NSNotFound ? "" : ns.substring(with: m.range(at: $0)) }
+            text = ns.replacingCharacters(in: m.range, with: " ")
+            return groups
+        }
+        let lead = #"(?:\s+(?:on|by|due|this|next)\b)?"#
+
+        if take(lead + #"\s+(?:today|tonight)\b"#) != nil || take(#"^(?:today|tonight)\s+"#) != nil {
+            date = today
+        } else if take(lead + #"\s+(?:tomorrow|tmrw|tmr)\b"#) != nil || take(#"^(?:tomorrow|tmrw|tmr)\s+"#) != nil {
+            date = cal.date(byAdding: .day, value: 1, to: today)
+        } else if let g = take(#"(?:\s+(?:on|by|due))?\s+(?:(next)\s+)?("# + weekdays.map(\.0).joined(separator: "|") + #")\b"#) {
+            let wd = weekdays.first { $0.0 == g[2].lowercased() }!.1
+            var d = cal.nextDate(after: today.addingTimeInterval(-1), matching: DateComponents(weekday: wd), matchingPolicy: .nextTime)!
+            if !g[1].isEmpty && d == today { d = cal.date(byAdding: .day, value: 7, to: d)! }
+            date = d
+        } else if let g = take(#"(?:\s+(?:on|by|due))?\s+("# + months.joined(separator: "|") + #")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b"#) {
+            let month = months.firstIndex(of: String(g[1].lowercased().prefix(3)))! + 1
+            date = Self.nextDate(month: month, day: Int(g[2]) ?? 1, today: today)
+        } else if let g = take(#"(?:\s+(?:on|by|due))?\s+(\d{1,2})/(\d{1,2})\b"#) {
+            date = Self.nextDate(month: Int(g[1]) ?? 1, day: Int(g[2]) ?? 1, today: today)
+        }
+        let clean = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        return (clean.isEmpty ? raw : clean, date)
+    }
+
+    private static func nextDate(month: Int, day: Int, today: Date) -> Date? {
+        let cal = Calendar.current
+        var c = cal.dateComponents([.year], from: today)
+        c.month = month; c.day = day
+        guard var d = cal.date(from: c) else { return nil }
+        if d < today { c.year! += 1; d = cal.date(from: c) ?? d }
+        return d
     }
 }
 

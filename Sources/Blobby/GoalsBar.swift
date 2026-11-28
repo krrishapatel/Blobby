@@ -12,13 +12,17 @@ struct BarActions {
 @MainActor
 final class BarUI: ObservableObject {
     weak var window: NSWindow?
-    @Published var expanded = false
+    @Published var expanded = false {
+        didSet { if !expanded { showUpcoming = false } }   // reopen with Upcoming folded
+    }
     @Published var notesExpanded = false
     @Published var laterNotesHeight: CGFloat = 52   // drag the bottom edge to change
     @Published var confirmingEnd = false
     @Published var showLater = false
     @Published var showConnect = false
     @Published var tab: Tab = .today
+    @Published var morningIndex: Int?   // morning check-in: which goal is showing (count = the final question)
+    @Published var showUpcoming = false
     @Published var focusRequest = 0   // bumped by ⌃⌥B to put the cursor in the main field
     @Published var editingTask: UUID?
     var editingFrame: CGRect = .zero    // where the item being edited is, in window coords
@@ -92,6 +96,7 @@ struct GoalsBarView: View {
     @State private var draggingGoal: UUID?
     @State private var newGoal = ""
     @State private var newLater = ""
+    @State private var morningAnswer = ""
     @FocusState private var mainField: MainField?
     enum MainField: Hashable { case lockIn, addToday }
     @State private var hovered: UUID?   // row under the mouse: only it shows its ✕
@@ -211,6 +216,9 @@ struct GoalsBarView: View {
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if ui.morningIndex != nil {
+                morningView
+            } else {
             tabPicker
             if ui.tab == .later {
                 backlogSection
@@ -226,10 +234,75 @@ struct GoalsBarView: View {
                 Divider()
                 todaySection
             }
+            }
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14).fill(Color(nsColor: .windowBackgroundColor)))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
+    }
+
+    // MARK: morning check-in: read your goals, then pick one thing for today
+    private var morningView: some View {
+        let goals = store.goals
+        let i = ui.morningIndex ?? 0
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("good morning 💗").font(.system(size: 16, weight: .semibold, design: .rounded))
+                Spacer()
+                HStack(spacing: 4) {
+                    ForEach(0...goals.count, id: \.self) { k in
+                        Circle().fill(k <= i ? Palette.stroke : Palette.fill.opacity(0.5)).frame(width: 5, height: 5)
+                    }
+                }
+            }
+            if i < goals.count {
+                let g = goals[i]
+                VStack(alignment: .leading, spacing: 4) {
+                    (Text("✦ ").foregroundColor(Palette.stroke) + Text(g.text))
+                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .fixedSize(horizontal: false, vertical: true)
+                    let subs = g.why.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !subs.isEmpty {
+                        Text(subs).font(.system(size: 13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Palette.fill.opacity(0.25)))
+                .contentShape(Rectangle())
+                .onTapGesture { ui.morningIndex = i + 1 }
+                HStack {
+                    Spacer()
+                    Button(i == goals.count - 1 ? "done" : "next") { ui.morningIndex = i + 1 }
+                        .buttonStyle(.borderedProminent).tint(Palette.stroke)
+                        .keyboardShortcut(.defaultAction)
+                }
+            } else {
+                Text("what's one thing today that moves you toward these?")
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .fixedSize(horizontal: false, vertical: true)
+                TextField("one thing for today", text: $morningAnswer)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { finishMorning(add: true) }
+                HStack {
+                    Spacer()
+                    // no skipping: you have to name one thing before the check-in closes
+                    Button("add to today") { finishMorning(add: true) }
+                        .buttonStyle(.borderedProminent).tint(Palette.stroke)
+                        .disabled(morningAnswer.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+    }
+
+    private func finishMorning(add: Bool) {
+        let t = morningAnswer.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return }   // an answer is required
+        if add && !t.isEmpty { store.addTaskOnTop(t) }
+        morningAnswer = ""
+        ui.morningIndex = nil
+        ui.tab = .today
+        UserDefaults.standard.set(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970, forKey: "morningDoneDay")
     }
 
     private var tabPicker: some View {
@@ -514,14 +587,24 @@ struct GoalsBarView: View {
     }
 
     /// 📅 menu: plan a Later item for a day (it stays in Later either way).
-    private func planMenu(_ t: TaskItem, hideToday: Bool = false) -> some View {
+    /// `toLater`: for Today to-dos, the last option moves it to Later instead of "clear plan"
+    /// (a to-do with no date counts as today, so clearing would drop it into Today).
+    private func planMenu(_ t: TaskItem, hideToday: Bool = false, toLater: (() -> Void)? = nil, set: ((Date?) -> Void)? = nil) -> some View {
+        let apply: (Date?) -> Void = set ?? { store.plan(t.id, $0) }
+        return planMenuBody(t, hideToday: hideToday, toLater: toLater, apply: apply)
+    }
+
+    private func planMenuBody(_ t: TaskItem, hideToday: Bool, toLater: (() -> Void)?, apply: @escaping (Date?) -> Void) -> some View {
         Menu {
             ForEach(PlanDay.allCases.filter { !(hideToday && $0 == .today) }, id: \.self) { d in
-                Button(d.title) { store.plan(t.id, d.date()) }
+                Button(d.title) { apply(d.date()) }
             }
-            if t.planned != nil {
+            if let toLater {
                 Divider()
-                Button("Clear plan") { store.plan(t.id, nil) }
+                Button("Move to Later") { toLater() }
+            } else if t.planned != nil {
+                Divider()
+                Button("Clear plan") { apply(nil) }
             }
         } label: {
             Image(systemName: "calendar").font(.system(size: 11))
@@ -536,10 +619,10 @@ struct GoalsBarView: View {
     /// A suggested assignment, in light text. ＋ adds it, 🕒 hides it until the day before it's due.
     private func ghostRow(_ s: Suggestion) -> some View {
         HStack(spacing: 8) {
-            Button { store.addTask(s.todayText) } label: { Image(systemName: "plus.circle").font(.system(size: 13)) }
+            Button { store.addTask(s.todayText, parseDate: false) } label: { Image(systemName: "plus.circle").font(.system(size: 13)) }
                 .buttonStyle(.plain).foregroundStyle(.tertiary).help("Add to Today")
             Text(s.todayText).lineLimit(1).foregroundStyle(.tertiary)
-                .onTapGesture { store.addTask(s.todayText) }
+                .onTapGesture { store.addTask(s.todayText, parseDate: false) }
             Text(Self.dueLabel(s)).font(.caption2)
                 .foregroundStyle(s.overdue ? AnyShapeStyle(Color.red.opacity(0.6)) : AnyShapeStyle(.tertiary))
             Spacer(minLength: 4)
@@ -703,6 +786,59 @@ struct GoalsBarView: View {
         if over { hovered = id } else if hovered == id { hovered = nil }
     }
 
+    /// Dated to-dos waiting for their day ("post on ed abt extra credit · Mon").
+    private var upcomingSection: some View {
+        let entries = store.upcoming
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text("upcoming (\(entries.count))").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: ui.showUpcoming ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(.top, 2)
+            .contentShape(Rectangle())
+            .onTapGesture { ui.showUpcoming.toggle() }
+            if ui.showUpcoming {
+                ForEach(entries, id: \.item.id) { e in upcomingRow(e.item, fromLater: e.fromLater) }
+            }
+        }
+    }
+
+    /// A dated item: a Today to-do waiting for its day, or a Later item you planned.
+    private func upcomingRow(_ t: TaskItem, fromLater: Bool) -> some View {
+        HStack(spacing: 8) {
+            if ui.editingTask == t.id {
+                TextField("", text: Binding(get: { t.text }, set: { fromLater ? store.renameLater(t.id, $0) : store.renameTask(t.id, $0) }))
+                    .textFieldStyle(.plain).font(.system(size: 12))
+                    .focused($editFocused)
+                    .onAppear { editFocused = true }
+                    .onSubmit { fromLater ? finishLater(t) : finishEditing(t) }
+                    .onChange(of: editFocused) { if !editFocused { fromLater ? finishLater(t) : finishEditing(t) } }
+            } else {
+                Text(t.text).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    .contentShape(Rectangle())
+                    .onTapGesture { ui.editingTask = t.id }
+            }
+            if let d = t.planned {
+                Text(PlanDay.label(d)).font(.caption2).foregroundStyle(Palette.stroke)
+            }
+            if fromLater {
+                Text("later").font(.caption2).foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 4)
+            planMenu(t, toLater: fromLater ? nil : { store.moveTaskToLater(t.id) }) { fromLater ? store.plan(t.id, $0) : store.planTask(t.id, $0) }
+            // ✕ on a Later item just un-schedules it (it stays in Later)
+            Button { fromLater ? store.plan(t.id, nil) : store.removeTask(t.id) } label: {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+            }
+            .buttonStyle(.plain).foregroundStyle(.tertiary)
+            .help(fromLater ? "Unschedule (keeps it in Later)" : "Delete")
+            .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
+        }
+        .padding(.horizontal, 10)
+        .modifier(TracksEditFrame(ui: ui, active: ui.editingTask == t.id))
+        .onHover { over in hover(t.id, over) }
+    }
+
     private func finishEditing(_ t: TaskItem) {
         guard ui.editingTask == t.id else { return }
         ui.editingTask = nil
@@ -711,11 +847,10 @@ struct GoalsBarView: View {
     }
 
     private var todaySection: some View {
-        let open = store.state.tasks.filter { !$0.done }
-        let done = store.state.tasks.filter { $0.done }
+        let open = store.todayTasks.filter { !$0.done }
+        let done = store.todayTasks.filter { $0.done }
         let ordered = open + done                       // finished stuff sinks to the bottom
-        let limit = 5
-        let shown = ui.notesExpanded ? ordered : Array(ordered.prefix(limit))
+        let shown = ordered   // always show every Today item
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("Today").font(.system(size: 14, weight: .semibold, design: .rounded))
@@ -723,6 +858,10 @@ struct GoalsBarView: View {
                     Text("\(done.count)/\(ordered.count) done").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if !open.isEmpty && Calendar.current.component(.hour, from: Date()) >= 23 {
+                    Button("move unfinished to tomorrow") { withAnimation { store.moveUnfinishedToTomorrow() } }
+                        .buttonStyle(.link).font(.caption)
+                }
                 if !done.isEmpty {
                     Button("Clear done") { store.clearDone() }.buttonStyle(.link).font(.caption)
                 }
@@ -757,6 +896,10 @@ struct GoalsBarView: View {
                                 .onTapGesture { if !t.done { ui.editingTask = t.id } }
                         }
                         Spacer(minLength: 4)
+                        if !t.done {
+                            planMenu(t, hideToday: true, toLater: { store.moveTaskToLater(t.id) }) { store.planTask(t.id, $0) }
+                                .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
+                        }
                         Button { store.removeTask(t.id) } label: {
                             Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
                         }
@@ -776,10 +919,6 @@ struct GoalsBarView: View {
                     .opacity(dragging == t.id ? 0.4 : 1)
                     .onDrop(of: [UTType.text], delegate: TaskDropDelegate(target: t.id, store: store, dragging: $dragging))
                 }
-                if ordered.count > limit {
-                    Button(ui.notesExpanded ? "Show less" : "+\(ordered.count - limit) more") { ui.notesExpanded.toggle() }
-                        .buttonStyle(.link).font(.caption)
-                }
                 HStack(spacing: 8) {
                     Image(systemName: "plus").font(.system(size: 12)).foregroundStyle(.tertiary)
                     TextField("Add something for today", text: $newTask)
@@ -797,6 +936,7 @@ struct GoalsBarView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fill.opacity(0.18)))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
+            if !store.upcoming.isEmpty { upcomingSection }
         }
     }
 }
@@ -1029,6 +1169,12 @@ final class BarController {
     func show() { panel.orderFrontRegardless() }
     func toggle() { panel.isVisible ? panel.orderOut(nil) : show() }
     func expand() { ui.expanded = true; show(); panel.makeKey() }
+    /// Morning check-in: open on your first goal (without stealing your keyboard).
+    func startMorning() {
+        ui.morningIndex = 0
+        ui.expanded = true
+        show()
+    }
     /// ⌃⌥B: open the bar (or close it if it's already open) with the cursor ready to type.
     func hotKeyPressed() {
         if ui.expanded && panel.isKeyWindow { ui.expanded = false; return }

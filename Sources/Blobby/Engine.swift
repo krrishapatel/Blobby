@@ -9,6 +9,8 @@ final class Engine {
     var onTimeUp: (() -> Void)?
     var nextUp: (() -> String?)?
     var onNudgeTap: (() -> Void)?
+    var onMorning: (() -> Void)?
+    var canvasDueTomorrow: (() -> [String])?   // Canvas assignments due by end of tomorrow
 
     // not-locked-in watcher: long stretches on feeds/TV get a gentle "wanna lock in?"
     private var funSince: Date?
@@ -73,7 +75,7 @@ final class Engine {
         resetTracking()
         FocusSync.turnOn()   // phone goes quiet too (if the Shortcuts are set up)
         blob.showHome()
-        if let g = store.goals.randomElement() {
+        if let g = GoalMatch.pick(store.goals, for: goal) {
             blob.say(.happy, "locked in on \(Rules.short(goal)) ✨ \(g.reminder)", for: 5)
         } else {
             blob.say(.happy, "locked in on \(Rules.short(goal)) ✨ I'm watching 👀", for: 3.5)
@@ -115,6 +117,10 @@ final class Engine {
     // MARK: loop
 
     private func tick() {
+        newDayCleanup()
+        morningCheck()
+        announceScheduled()
+        eveningCheck()
         guard let s = store.state.session else { watchWhileNotLockedIn(); return }
 
         // Time's up always wins, even mid-grab or while a tab read is slow.
@@ -264,7 +270,7 @@ final class Engine {
             self.acting = false
             self.hostID = ""
             self.peekedID = nil
-            let goal = self.store.goals.randomElement()
+            let goal = GoalMatch.pick(self.store.goals, for: self.store.state.session?.goal)
             if strikes >= 3 {
                 self.blob.sitCenter(.grumpy, "that's \(strikes) in 10 min… 😤 " + (goal?.reminder ?? "I'm sitting right here"), for: 15)
             } else if strikes == 2, let goal {
@@ -290,11 +296,96 @@ final class Engine {
         if now.timeIntervalSince(lastCheer) >= Self.cheerEvery {
             lastCheer = now
             // every so often, a goal instead of a generic cheer
-            if let g = store.goals.randomElement(), Int.random(in: 0..<3) == 0 {
+            if let g = GoalMatch.pick(store.goals, for: s.goal), Int.random(in: 0..<3) == 0 {
                 blob.say(.happy, g.reminder, for: 5)
             } else {
                 blob.say(.happy, Self.cheers.randomElement()!, for: 4)
             }
+        }
+    }
+
+    /// Once a day: "today: post on ed abt extra credit 💗" for things you scheduled for today.
+    /// First time you're actually using the Mac each day (after 5am): open the goals check-in.
+    private func morningCheck() {
+        let cal = Calendar.current
+        let now = Date()
+        let dayKey = cal.startOfDay(for: now).timeIntervalSince1970
+        let d = UserDefaults.standard
+        guard d.double(forKey: "morningStartedDay") != dayKey, cal.component(.hour, from: now) >= 5 else { return }
+        if store.goals.isEmpty { d.set(dayKey, forKey: "morningStartedDay"); d.set(dayKey, forKey: "morningDoneDay"); return }
+        guard store.state.session == nil, !acting else { return }   // never interrupts a lock-in
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        guard idle < 30 else { return }                               // wait until you're actually here
+        d.set(dayKey, forKey: "morningStartedDay")
+        startMorning()
+    }
+
+    /// New day: yesterday's checked-off items go away (unfinished ones simply stay in Today).
+    private func newDayCleanup() {
+        let dayKey = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
+        let d = UserDefaults.standard
+        let last = d.double(forKey: "lastSeenDay")
+        guard last != dayKey else { return }
+        d.set(dayKey, forKey: "lastSeenDay")
+        if last != 0 { store.clearDone() }
+    }
+
+    /// Once a night (9pm+, while you're on the Mac): what's left today and what's due tomorrow.
+    private func eveningCheck() {
+        let cal = Calendar.current
+        let now = Date()
+        let dayKey = cal.startOfDay(for: now).timeIntervalSince1970
+        let d = UserDefaults.standard
+        guard d.double(forKey: "eveningDay") != dayKey, cal.component(.hour, from: now) >= 21, !acting else { return }
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        guard idle < 60 else { return }
+        d.set(dayKey, forKey: "eveningDay")
+        nightCheckIn(always: false)
+    }
+
+    /// The night message itself. `always` = show even when nothing's left (menu "Night check-in now").
+    func nightCheckIn(always: Bool) {
+
+        let left = store.todayTasks.filter { !$0.done }.count
+        let tomorrowNames = store.dueTomorrow.map(\.text) + (canvasDueTomorrow?() ?? [])
+        guard left > 0 || !tomorrowNames.isEmpty else {
+            if always { blob.nudge("🌙 nothing left today and nothing due tomorrow 💗") }
+            return
+        }
+        var parts: [String] = []
+        if left > 0 { parts.append("\(left) left today") }
+        if !tomorrowNames.isEmpty {
+            parts.append("\(tomorrowNames.count) due tomorrow (\(Rules.short(tomorrowNames[0])))")
+        }
+        let msg = "🌙 " + parts.joined(separator: ", ")
+        if store.state.session == nil {
+            blob.nudge(msg + " · tap to plan")
+        } else {
+            blob.say(.calm, msg, for: 6)
+        }
+    }
+
+    func startMorning() {
+        onMorning?()
+        blob.nudge("morning 💗 here's what you're working toward")
+    }
+
+    private func announceScheduled() {
+        let cal = Calendar.current
+        let dayKey = cal.startOfDay(for: Date()).timeIntervalSince1970
+        guard UserDefaults.standard.double(forKey: "announcedDay") != dayKey, !acting else { return }
+        // let the morning check-in finish first (if it's happening today)
+        if UserDefaults.standard.double(forKey: "morningStartedDay") == dayKey,
+           UserDefaults.standard.double(forKey: "morningDoneDay") != dayKey { return }
+        let due = store.state.tasks.filter { t in !t.done && t.planned.map { cal.isDateInToday($0) } == true }
+        UserDefaults.standard.set(dayKey, forKey: "announcedDay")
+        guard !due.isEmpty else { return }
+        let list = due.prefix(2).map { Rules.short($0.text) }.joined(separator: " + ")
+        let more = due.count > 2 ? " (+\(due.count - 2) more)" : ""
+        if store.state.session == nil {
+            blob.nudge("today: \(list)\(more) 💗 tap me")
+        } else {
+            blob.say(.happy, "today: \(list)\(more) 💗", for: 5)
         }
     }
 
@@ -327,7 +418,7 @@ final class Engine {
         let spent = now.timeIntervalSince(since)
         guard spent >= Self.nudgeAfter, now.timeIntervalSince(lastNudge) >= Self.nudgeAfter else { return }
         lastNudge = now
-        let today = store.state.tasks.first { !$0.done }?.text
+        let today = store.todayTasks.first { !$0.done }?.text
         let later = (store.laterDue().first ?? store.backlog.first)?.text
         let ask = today.map { "lock in on \(Rules.short($0))? tap me" }
             ?? later.map { "nothing on today, wanna pull in \(Rules.short($0))? tap me" }

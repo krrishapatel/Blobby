@@ -21,6 +21,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ))
         engine.onTimeUp = { [weak self] in self?.bar.expand() }
         engine.onNudgeTap = { [weak self] in self?.bar.ui.tab = .today; self?.bar.expand() }
+        engine.onMorning = { [weak self] in self?.bar.startMorning() }
+        engine.canvasDueTomorrow = { [weak self] in
+            guard let self else { return [] }
+            let cal = Calendar.current
+            let end = cal.date(byAdding: .day, value: 2, to: cal.startOfDay(for: Date()))!
+            return self.feeds.upNext(excluding: self.store.state.tasks)
+                .filter { !$0.overdue && ($0.date ?? .distantFuture) < end && $0.date.map { cal.isDateInTomorrow($0) } == true }
+                .map(\.todayText)
+        }
 
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "drop.fill", accessibilityDescription: "Blobby")
@@ -31,6 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         loginMenuItem = item("Open at login", #selector(toggleLogin), "")
         menu.addItem(loginMenuItem)
+        menu.addItem(item("Morning check-in now", #selector(morningNow), ""))
+        menu.addItem(item("Night check-in now", #selector(nightNow), ""))
         menu.addItem(item("Set up phone silencing…", #selector(openShortcuts), ""))
         menu.addItem(.separator())
         menu.addItem(item("Quit Blobby", #selector(quit), "q"))
@@ -57,6 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func lockIn() { bar.hotKeyPressed() }
+    @objc func nightNow() { engine.nightCheckIn(always: true) }
+    @objc func morningNow() { engine.startMorning(); bar.panel.makeKey() }
     @objc func toggleLogin() { LoginItem.set(!LoginItem.isOn) }
     @objc func openShortcuts() { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Shortcuts.app")) }
     @objc func toggleBar() { bar.toggle() }

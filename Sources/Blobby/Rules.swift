@@ -293,6 +293,26 @@ enum SelfTest {
               cal.component(.weekday, from: PlanDay.weekend.date(from: wed)) == 7
               && cal.component(.weekday, from: PlanDay.nextWeek.date(from: wed)) == 2
               && cal.component(.day, from: PlanDay.tomorrow.date(from: wed)) == 3)
+        let myGoals = ["land an internship or job i'm excited about", "finish the semester strong",
+                       "ship apps people actually use", "get better at investing",
+                       "drink more water / health", "an hour of self-learning a day"].map { Goal(text: $0) }
+        let examPicks = Set((0..<200).compactMap { _ in GoalMatch.pick(myGoals, for: "bio 2100 exam prep")?.text })
+        check("exam session never reminds about health", !examPicks.isEmpty && !examPicks.contains("drink more water / health"))
+        check("health session picks the health goal", GoalMatch.pick(myGoals, for: "gym and drinking water")?.text == "drink more water / health")
+        check("self-learning session picks the self-learning goal", GoalMatch.pick(myGoals, for: "self-learning: ai/ml videos")?.text == "an hour of self-learning a day")
+        check("interview prep favors the job goal", GoalMatch.pick(myGoals, for: "internship interview prep")?.text == "land an internship or job i'm excited about")
+        let sat = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 16))!   // a Saturday
+        let mon = DueParse.parse("post on ed abt my extra credit monday", now: sat)
+        check("due: '… monday' → Mon Nov 30, text cleaned", mon.text == "post on ed abt my extra credit"
+              && Calendar.current.dateComponents([.month, .day], from: mon.date!) == DateComponents(month: 11, day: 30))
+        let onMon = DueParse.parse("put slides on ed on mon", now: sat)
+        check("due: 'on mon' keeps 'on ed' in the text", onMon.text == "put slides on ed" && onMon.date != nil)
+        let dec3 = DueParse.parse("email prof dec 3", now: sat)
+        check("due: 'dec 3'", dec3.text == "email prof" && Calendar.current.component(.day, from: dec3.date!) == 3)
+        let tmrw = DueParse.parse("do laundry tmrw", now: sat)
+        check("due: 'tmrw'", tmrw.text == "do laundry" && Calendar.current.component(.day, from: tmrw.date!) == 29)
+        let plain = DueParse.parse("money stuff and sunscreen", now: sat)
+        check("due: no false matches (money, sunscreen)", plain.date == nil && plain.text == "money stuff and sunscreen")
         check("canvas url normalize", Feeds.normalize("canvas.example.edu/courses/1") == "https://canvas.example.edu")
 
         print(fails == 0 ? "all passed" : "\(fails) failed")
