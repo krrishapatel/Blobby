@@ -9,7 +9,9 @@ struct TaskItem: Codable, Identifiable, Equatable {
     var planned: Date?     // Later items: the day you planned to do it
     var fromLater: UUID?   // Today items: the Later item it came from (checked off → removed from Later)
     var daily: Bool?       // Today items: comes back unchecked every day until you delete it
+    var area: Area?        // School / Growth / Life (nil on older items: guessed from the words)
     var isDaily: Bool { daily == true }
+    var kind: Area { area ?? Area.guess(text) }
 }
 
 /// Quick "plan for…" choices for Later items.
@@ -267,7 +269,11 @@ final class Store: ObservableObject {
     // MARK: tasks
     // MARK: Later (backlog)
     var backlog: [TaskItem] { state.backlog ?? [] }
-    func addLater(_ text: String) { state.backlog = backlog + [TaskItem(text: text.lowercased(), added: Date())] }
+    func addLater(_ text: String) {
+        let tagged = Area.takeTag(text)
+        let clean = tagged.text.lowercased()
+        state.backlog = backlog + [TaskItem(text: clean, added: Date(), area: tagged.area ?? Area.guess(clean))]
+    }
     func renameLater(_ id: UUID, _ text: String) {
         var b = backlog
         if let i = b.firstIndex(where: { $0.id == id }) { b[i].text = text; state.backlog = b }
@@ -284,7 +290,7 @@ final class Store: ObservableObject {
     /// Later → Today. It stays in Later (marked "in Today") until you check it off.
     func pullToToday(_ id: UUID) {
         guard let item = backlog.first(where: { $0.id == id }), !isInToday(id) else { return }
-        state.tasks.append(TaskItem(text: item.text.lowercased(), fromLater: id))
+        state.tasks.append(TaskItem(text: item.text.lowercased(), fromLater: id, area: item.kind))
     }
     func isInToday(_ laterID: UUID) -> Bool { state.tasks.contains { $0.fromLater == laterID && !$0.done } }
     /// Scheduled Later items wait in Upcoming, then land in Today on their day. They keep their date in Later
@@ -335,16 +341,19 @@ final class Store: ObservableObject {
     func removeGoal(_ id: UUID) { state.goals = goals.filter { $0.id != id } }
 
     /// Typing a day ("… monday", "… dec 3") schedules it: hidden from Today until then.
-    func addTask(_ text: String, parseDate: Bool = true) {
-        // "reading every day" / "ai work daily" → a daily item
-        var raw = text
+    func addTask(_ text: String, parseDate: Bool = true, area: Area? = nil) {
+        // "pushups #life" → that label; "reading every day" / "ai work daily" → a daily item
+        let tagged = Area.takeTag(text)
+        var raw = tagged.text
         var daily = false
         if parseDate, let r = raw.range(of: #"\s*\b(every ?day|daily)\b"#, options: [.regularExpression, .caseInsensitive]) {
             raw.removeSubrange(r); daily = true
         }
         let p = parseDate ? DueParse.parse(raw) : (text: raw, date: nil)
         let future = p.date.map { $0 >= Self.endOfToday() } ?? false
-        state.tasks.append(TaskItem(text: p.text.lowercased(), planned: future ? p.date : nil, daily: daily ? true : nil))
+        let clean = p.text.lowercased()
+        state.tasks.append(TaskItem(text: clean, planned: future ? p.date : nil, daily: daily ? true : nil,
+                                    area: tagged.area ?? area ?? Area.guess(clean)))
     }
     static func endOfToday(_ now: Date = Date()) -> Date {
         Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now))!
@@ -356,9 +365,11 @@ final class Store: ObservableObject {
             .sorted { ($0.planned ?? .distantPast) < ($1.planned ?? .distantPast) }
     }
     func addTaskOnTop(_ text: String) {
-        let p = DueParse.parse(text)
+        let tagged = Area.takeTag(text)
+        let p = DueParse.parse(tagged.text)
         let future = p.date.map { $0 >= Self.endOfToday() } ?? false
-        state.tasks.insert(TaskItem(text: p.text.lowercased(), planned: future ? p.date : nil), at: 0)
+        let clean = p.text.lowercased()
+        state.tasks.insert(TaskItem(text: clean, planned: future ? p.date : nil, area: tagged.area ?? Area.guess(clean)), at: 0)
     }
     /// Everything dated after today: Today to-dos waiting for their day + Later items you planned.
     var upcoming: [(item: TaskItem, fromLater: Bool)] {
@@ -373,7 +384,7 @@ final class Store: ObservableObject {
         guard let t = state.tasks.first(where: { $0.id == id }) else { return }
         removeTask(id)
         if let from = t.fromLater { plan(from, nil) } else {
-            state.backlog = backlog + [TaskItem(text: t.text, added: Date())]
+            state.backlog = backlog + [TaskItem(text: t.text, added: Date(), area: t.kind)]
         }
     }
     /// Everything due tomorrow (dated to-dos + planned Later items).
@@ -410,11 +421,17 @@ final class Store: ObservableObject {
     func renameTask(_ id: UUID, _ text: String) {
         if let i = state.tasks.firstIndex(where: { $0.id == id }) { state.tasks[i].text = text }
     }
-    /// Move `id` into `target`'s spot (drag-to-reorder).
+    /// Move `id` into `target`'s spot (drag-to-reorder). Dropping it in another section takes that section's label.
     func moveTask(_ id: UUID, onto target: UUID) {
         guard let from = state.tasks.firstIndex(where: { $0.id == id }),
               let to = state.tasks.firstIndex(where: { $0.id == target }), from != to else { return }
+        if state.tasks[from].kind != state.tasks[to].kind { state.tasks[from].area = state.tasks[to].kind }
         state.tasks.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+    }
+    func setArea(_ id: UUID, _ area: Area) {
+        if let i = state.tasks.firstIndex(where: { $0.id == id }) { state.tasks[i].area = area }
+        var b = backlog
+        if let i = b.firstIndex(where: { $0.id == id }) { b[i].area = area; state.backlog = b }
     }
     func removeTask(_ id: UUID) {
         if let from = state.tasks.first(where: { $0.id == id })?.fromLater { plan(from, nil) }   // so it doesn't come right back

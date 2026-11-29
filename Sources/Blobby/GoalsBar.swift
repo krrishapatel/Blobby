@@ -196,7 +196,7 @@ struct GoalsBarView: View {
                 }
             }
             // chevron, theme blob, quit: packed tight together
-            HStack(spacing: 5) {
+            HStack(spacing: 7) {
                 Image(systemName: ui.expanded ? "chevron.up" : "chevron.down")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -689,10 +689,10 @@ struct GoalsBarView: View {
     /// A suggested assignment, in light text. ＋ adds it, 🕒 hides it until the day before it's due.
     private func ghostRow(_ s: Suggestion) -> some View {
         HStack(spacing: 8) {
-            Button { store.addTask(s.todayText, parseDate: false) } label: { Image(systemName: "plus.circle").font(.system(size: 13)) }
+            Button { store.addTask(s.todayText, parseDate: false, area: .school) } label: { Image(systemName: "plus.circle").font(.system(size: 13)) }
                 .buttonStyle(.plain).foregroundStyle(.tertiary).help("Add to Today")
             Text(s.todayText).lineLimit(1).foregroundStyle(.tertiary)
-                .onTapGesture { store.addTask(s.todayText, parseDate: false) }
+                .onTapGesture { store.addTask(s.todayText, parseDate: false, area: .school) }
             Text(Self.dueLabel(s)).font(.caption2)
                 .foregroundStyle(s.overdue ? AnyShapeStyle(Color.red.opacity(0.6)) : AnyShapeStyle(.tertiary))
             Spacer(minLength: 4)
@@ -876,6 +876,7 @@ struct GoalsBarView: View {
     /// A dated item: a Today to-do waiting for its day, or a Later item you planned.
     private func upcomingRow(_ t: TaskItem, fromLater: Bool) -> some View {
         HStack(spacing: 8) {
+            Circle().fill(t.kind.color).frame(width: 5, height: 5).help(t.kind.title)
             if ui.editingTask == t.id {
                 TextField("", text: Binding(get: { t.text }, set: { fromLater ? store.renameLater(t.id, $0) : store.renameTask(t.id, $0) }))
                     .textFieldStyle(.plain).font(.system(size: 12))
@@ -916,6 +917,79 @@ struct GoalsBarView: View {
            cur.text.trimmingCharacters(in: .whitespaces).isEmpty { store.removeTask(t.id) }
     }
 
+    private func todayRow(_ t: TaskItem) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            // plain tap target (not a Button) so a drag can start here too
+            PinkRing(done: t.done)
+                .padding(.top, 1)
+                .contentShape(Rectangle())
+                .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { store.toggle(t.id) } }
+            if ui.editingTask == t.id {
+                // only an edit box while editing; clearing the text removes the item
+                TextField("", text: Binding(get: { t.text }, set: { store.renameTask(t.id, $0) }), axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .focused($editFocused)
+                    .onAppear { editFocused = true }
+                    .onSubmit { finishEditing(t) }
+                    .onChange(of: editFocused) { if !editFocused { finishEditing(t) } }
+            } else {
+                // plain text: drag it to reorder, click it to edit
+                Text(t.text)
+                    .strikethrough(t.done)
+                    .foregroundStyle(t.done ? .secondary : .primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contentShape(Rectangle())
+                    .onTapGesture { ui.editingTask = t.id }
+            }
+            Spacer(minLength: 4)
+            if t.isDaily {
+                // only shows on hover, next to the calendar
+                Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tertiary).help("Repeats every day")
+                    .opacity(hovered == t.id ? 1 : 0)
+            }
+            areaMenu(t)
+                .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
+            if !t.done {
+                planMenu(t, hideToday: true, toLater: { store.moveTaskToLater(t.id) }, repeatDaily: { store.toggleDaily(t.id) }) { store.planTask(t.id, $0) }
+                    .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
+            }
+            Button { store.removeTask(t.id) } label: {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+            }
+            .buttonStyle(.plain).foregroundStyle(.tertiary)
+            .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
+        }
+        .onHover { over in hover(t.id, over) }
+        .font(.system(size: 13))
+        .modifier(TracksEditFrame(ui: ui, active: ui.editingTask == t.id))
+        .contentShape(Rectangle())
+        // drag the row itself to reorder
+        .onDrag {
+            dragging = t.id
+            clearDragWhenMouseUp()
+            return NSItemProvider(object: t.id.uuidString as NSString)
+        }
+        .opacity(dragging == t.id ? 0.4 : 1)
+        .onDrop(of: [UTType.text], delegate: TaskDropDelegate(target: t.id, store: store, dragging: $dragging))
+    }
+
+    /// Small label on hover: click to move the item to School, Growth or Life.
+    private func areaMenu(_ t: TaskItem) -> some View {
+        Menu {
+            ForEach(Area.allCases, id: \.self) { a in
+                Button(a.title) { withAnimation(.easeInOut(duration: 0.2)) { store.setArea(t.id, a) } }
+            }
+        } label: {
+            Text(t.kind.rawValue).font(.system(size: 10))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .foregroundStyle(.tertiary)
+        .help("School, Growth or Life")
+    }
+
     private var todaySection: some View {
         let open = store.todayTasks.filter { !$0.done }
         let done = store.todayTasks.filter { $0.done }
@@ -938,59 +1012,18 @@ struct GoalsBarView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 5) {
-                ForEach(shown) { t in
-                    HStack(alignment: .top, spacing: 8) {
-                        // plain tap target (not a Button) so a drag can start here too
-                        PinkRing(done: t.done)
-                            .padding(.top, 1)
-                            .contentShape(Rectangle())
-                            .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { store.toggle(t.id) } }
-                        if ui.editingTask == t.id {
-                            // only an edit box while editing; clearing the text removes the item
-                            TextField("", text: Binding(get: { t.text }, set: { store.renameTask(t.id, $0) }), axis: .vertical)
-                                .textFieldStyle(.plain)
-                                .focused($editFocused)
-                                .onAppear { editFocused = true }
-                                .onSubmit { finishEditing(t) }
-                                .onChange(of: editFocused) { if !editFocused { finishEditing(t) } }
-                        } else {
-                            // plain text: drag it to reorder, click it to edit
-                            Text(t.text)
-                                .strikethrough(t.done)
-                                .foregroundStyle(t.done ? .secondary : .primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .contentShape(Rectangle())
-                                .onTapGesture { ui.editingTask = t.id }
+                // School / Growth / Life, each only when it has something in it
+                ForEach(Area.allCases, id: \.self) { area in
+                    let items = shown.filter { $0.kind == area }
+                    if !items.isEmpty {
+                        HStack(spacing: 5) {
+                            Circle().fill(area.color).frame(width: 6, height: 6)
+                            Text(area.title).font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
+                            Text("\(items.filter(\.done).count)/\(items.count)").font(.system(size: 10)).foregroundStyle(.tertiary)
                         }
-                        Spacer(minLength: 4)
-                        if t.isDaily {
-                            // only shows on hover, next to the calendar
-                            Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.tertiary).help("Repeats every day")
-                                .opacity(hovered == t.id ? 1 : 0)
-                        }
-                        if !t.done {
-                            planMenu(t, hideToday: true, toLater: { store.moveTaskToLater(t.id) }, repeatDaily: { store.toggleDaily(t.id) }) { store.planTask(t.id, $0) }
-                                .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
-                        }
-                        Button { store.removeTask(t.id) } label: {
-                            Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
-                        }
-                        .buttonStyle(.plain).foregroundStyle(.tertiary)
-                        .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
+                        .padding(.top, area == shown.first?.kind ? 0 : 4)
+                        ForEach(items) { t in todayRow(t) }
                     }
-                    .onHover { over in hover(t.id, over) }
-                    .font(.system(size: 13))
-                    .modifier(TracksEditFrame(ui: ui, active: ui.editingTask == t.id))
-                    .contentShape(Rectangle())
-                    // drag the row itself to reorder
-                    .onDrag {
-                        dragging = t.id
-                        clearDragWhenMouseUp()
-                        return NSItemProvider(object: t.id.uuidString as NSString)
-                    }
-                    .opacity(dragging == t.id ? 0.4 : 1)
-                    .onDrop(of: [UTType.text], delegate: TaskDropDelegate(target: t.id, store: store, dragging: $dragging))
                 }
                 HStack(spacing: 8) {
                     Image(systemName: "plus").font(.system(size: 12)).foregroundStyle(.tertiary)

@@ -20,7 +20,6 @@ The first time you lock in and switch to Chrome or Safari, macOS asks whether Bl
 - Anything that mentions your task in the URL, tab title, email subject or file path is allowed. Known distractions are closed after a few seconds, and unfamiliar sites get a warning you can dismiss by clicking the blob.
 - Goals about interviews or jobs allow job boards and interview prep sites.
 - Shows and movies are closed even in background tabs or picture-in-picture on the side. Other background tabs are left alone.
-- AI chats (ChatGPT, Claude, Gemini…) are read: a chat about something else gets a warning, then closes. To cover Chrome's Gemini side panel too, allow Blobby in System Settings → Privacy & Security → Accessibility.
 - Music apps get short visits before they're hidden so the music keeps playing. Messaging apps get short visits before they're closed. If the mouse and keyboard sit idle for a couple of minutes, the blob taps on the screen until you're back.
 - Switching apps and tabs constantly gets a nudge, and so do long stretches on feeds or video sites when you're not locked in.
 - When the timer runs out, the blob asks whether you want to keep going. Ending early means typing `i am choosing to stop`.
@@ -28,6 +27,7 @@ The first time you lock in and switch to Chrome or Safari, macOS asks whether Bl
 ## Today, Later and Goals
 
 - Today is a checklist. Click an item to edit it, drag to reorder, and check it off when it's done. Unfinished items carry over to the next day.
+- Today is split into School, Growth (interview prep, OAs, recruiting, reading, side projects) and Life (workouts, errands, everything else). Blobby guesses the section from the words, and course codes or Canvas items go to School. Hover an item and click its label to change it, drag it into another section, or end it with `#school`, `#growth` or `#life`. Upcoming shows each item's section as a colored dot.
 - Add a day to schedule something, like `post on ed about extra credit monday`, `email prof dec 3` or `laundry tmrw`. It waits in Upcoming until that day.
 - Later holds things without a date. Plan one for a day with the calendar menu and it moves into Today on that day, or move it to Today now. Items sitting in Later for a week come back as suggestions. Later also has a notes box; drag its bottom edge for more room.
 - Goals are long-term, with optional lines underneath. The blob brings up a goal that fits what you're locked in on.

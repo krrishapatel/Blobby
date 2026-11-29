@@ -426,6 +426,14 @@ enum SelfTest {
         check("side: lecture video mentioning the class stays", !bg("https://www.youtube.com/watch?v=2", "BIO 2100 Lecture 4", pip: true))
         check("side: unknown streaming site closes while a video floats", bg("https://somestream.to/watch/show-s1-episode-3", "Show S1 E3", pip: true) && !bg("https://somestream.to/watch/show-s1-episode-3", "Show S1 E3", pip: false))
         check("side: docs tab stays", !bg("https://docs.google.com/document/d/1", "notes", pip: true))
+        let areaCases: [(String, Area)] = [("bio 2100 exam prep", .school), ("post on ed abt extra credit", .school),
+            ("schedule ta meeting", .school), ("email prof", .school), ("print exam cheatsheet", .school),
+            ("company oa", .growth), ("behavioral prep", .growth), ("reading", .growth), ("ai learning", .growth),
+            ("email n reject a company", .growth), ("neetcode 150", .growth), ("top 100 liked", .life),
+            ("pushups", .life), ("skincare", .life), ("do laundry", .life)]
+        for (text, want) in areaCases { check("label: '\(text)' → \(want.rawValue)", Area.guess(text) == want) }
+        let tagged = Area.takeTag("go on a walk #growth")
+        check("label: #tag wins", tagged.text == "go on a walk" && tagged.area == .growth)
         var prog = Progress()
         let d1 = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 20))!
         prog.add(10 * 60, now: d1)
