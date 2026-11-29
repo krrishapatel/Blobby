@@ -376,7 +376,13 @@ final class Feeds: ObservableObject {
         let edToken = edConnected ? Secrets.get("ed") : nil
         Task {
             var t: [Suggestion] = [], n: [Suggestion] = [], errs: [String] = []
-            var badCanvas = false, badEd = false
+            var badCanvas = false, badEd = false, offline = false
+            // no internet (Wi-Fi dropped, asleep…) isn't a real problem: keep what we had and try again next time
+            func isOffline(_ e: Error) -> Bool {
+                let codes: [URLError.Code] = [.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .networkConnectionLost,
+                                              .timedOut, .cannotConnectToHost, .internationalRoamingOff, .dataNotAllowed]
+                return (e as? URLError).map { codes.contains($0.code) } ?? false
+            }
             if let base, let canvasToken {
                 do {
                     let r = try await CanvasAPI(base: base, token: canvasToken).fetch()
@@ -385,16 +391,17 @@ final class Feeds: ObservableObject {
                 } catch FeedError.unauthorized {
                     badCanvas = true
                     errs.append("Canvas rejected that token, so Blobby removed it.")
-                } catch { errs.append("Canvas: \(error.localizedDescription)") }
+                } catch { if isOffline(error) { offline = true } else { errs.append("Canvas: \(error.localizedDescription)") } }
             }
             if let edToken {
                 do { n += try await EdAPI(token: edToken).fetchNews() }
                 catch FeedError.unauthorized { badEd = true; errs.append("Ed rejected that token, so Blobby removed it.") }
-                catch { errs.append("Ed: \(error.localizedDescription)") }
+                catch { if isOffline(error) { offline = true } else { errs.append("Ed: \(error.localizedDescription)") } }
             }
             // A rejected token will never start working, so forget it and let the user paste a new one.
             if badCanvas { Secrets.set(nil, "canvas"); canvasConnected = false }
             if badEd { Secrets.set(nil, "ed"); edConnected = false }
+            if offline && errs.isEmpty && !badCanvas && !badEd { return }   // keep the last suggestions, no error
             tasks = t; news = n
             problem = errs.isEmpty ? nil : errs.joined(separator: " · ")
             formError = (badCanvas || badEd) ? problem : formError

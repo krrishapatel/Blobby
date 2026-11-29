@@ -9,6 +9,7 @@ struct BarActions {
     var extend: (Int) -> Void
     var pause: () -> Void = {}
     var resume: () -> Void = {}
+    var cornerChanged: () -> Void = {}   // the blob-in-corner switch was flipped
 }
 
 @MainActor
@@ -84,6 +85,7 @@ struct MiniBlob: View {
 
 struct GoalsBarView: View {
     @ObservedObject private var themeStore = ThemeStore.shared
+    @AppStorage("blobStaysInCorner") private var blobInCorner = false
     @ObservedObject var store: Store
     @ObservedObject var ui: BarUI
     @ObservedObject var feeds: Feeds
@@ -206,6 +208,16 @@ struct GoalsBarView: View {
                 }
                 .buttonStyle(.plain)
                 .help(themeStore.theme == .pink ? "Switch to lavender" : "Switch to pink")
+                // locked in: keep the blob in the corner, or only show it when it has something to say
+                if store.state.session != nil {
+                    Button { blobInCorner.toggle(); actions.cornerChanged() } label: {
+                        // open eye = sitting in the corner watching, closed eye = hiding until it's needed
+                        CuteEye(open: blobInCorner)
+                    }
+                    .buttonStyle(.plain)
+                    .help(blobInCorner ? "Blob stays in the corner (click to only show it when needed)"
+                                       : "Blob only pops up when needed (click to keep it in the corner)")
+                }
                 Button { NSApp.terminate(nil) } label: {
                     Image(systemName: "power").font(.system(size: 9, weight: .semibold))
                 }
@@ -1323,5 +1335,53 @@ final class BarController {
         if ui.expanded && panel.isKeyWindow { ui.expanded = false; return }
         expand()
         ui.focusRequest += 1
+    }
+}
+
+/// A little drawn eye in the theme's colors: open (blob stays in the corner) or closed with lashes (blob hides until needed).
+struct CuteEye: View {
+    var open: Bool
+    @ObservedObject private var themeStore = ThemeStore.shared   // redraw when the theme flips
+
+    var body: some View {
+        Canvas { ctx, size in
+            let w = size.width, h = size.height
+            let line = StrokeStyle(lineWidth: 1.3, lineCap: .round, lineJoin: .round)
+            let ink = GraphicsContext.Shading.color(Palette.stroke)
+            if open {
+                // almond outline
+                var lid = Path()
+                lid.move(to: CGPoint(x: 1, y: h * 0.55))
+                lid.addQuadCurve(to: CGPoint(x: w - 1, y: h * 0.55), control: CGPoint(x: w / 2, y: -h * 0.05))
+                lid.addQuadCurve(to: CGPoint(x: 1, y: h * 0.55), control: CGPoint(x: w / 2, y: h * 1.15))
+                ctx.fill(lid, with: .color(Palette.fill.opacity(0.5)))
+                ctx.stroke(lid, with: ink, style: line)
+                // iris + sparkle
+                let r = h * 0.27
+                ctx.fill(Path(ellipseIn: CGRect(x: w / 2 - r, y: h * 0.55 - r, width: 2 * r, height: 2 * r)), with: ink)
+                ctx.fill(Path(ellipseIn: CGRect(x: w / 2 - r * 0.15, y: h * 0.55 - r * 0.75, width: r * 0.6, height: r * 0.6)), with: .color(.white))
+                // three lashes on top
+                for (x, dx) in [(0.28, -1.2), (0.5, 0.0), (0.72, 1.2)] {
+                    var l = Path()
+                    l.move(to: CGPoint(x: w * x, y: h * 0.2))
+                    l.addLine(to: CGPoint(x: w * x + dx, y: h * 0.02))
+                    ctx.stroke(l, with: ink, style: line)
+                }
+            } else {
+                // closed: a sleepy curve with lashes hanging down
+                var lid = Path()
+                lid.move(to: CGPoint(x: 1, y: h * 0.4))
+                lid.addQuadCurve(to: CGPoint(x: w - 1, y: h * 0.4), control: CGPoint(x: w / 2, y: h * 0.95))
+                ctx.stroke(lid, with: ink, style: line)
+                for (x, dx) in [(0.28, -1.2), (0.5, 0.0), (0.72, 1.2)] {
+                    let y = x == 0.5 ? h * 0.67 : h * 0.6
+                    var l = Path()
+                    l.move(to: CGPoint(x: w * x, y: y))
+                    l.addLine(to: CGPoint(x: w * x + dx, y: y + h * 0.25))
+                    ctx.stroke(l, with: ink, style: line)
+                }
+            }
+        }
+        .frame(width: 15, height: 11)
     }
 }

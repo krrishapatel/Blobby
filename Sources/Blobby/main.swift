@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var status: NSStatusItem!
     var hotKey: HotKey?
     var loginMenuItem: NSMenuItem!
+    var cornerMenuItem: NSMenuItem!
     var themeItems: [Theme: NSMenuItem] = [:]
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -20,7 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             end: { [weak self] in self?.engine.endSession() },
             extend: { [weak self] m in self?.engine.extend(minutes: m) },
             pause: { [weak self] in self?.engine.pause() },
-            resume: { [weak self] in self?.engine.resume() }
+            resume: { [weak self] in self?.engine.resume() },
+            cornerChanged: { [weak self] in self?.applyCorner() }
         ))
         engine.onTimeUp = { [weak self] in self?.bar.expand() }
         engine.onNudgeTap = { [weak self] in self?.bar.ui.tab = .today; self?.bar.expand() }
@@ -52,6 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let themeRoot = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
         themeRoot.submenu = themeMenu
         menu.addItem(themeRoot)
+        cornerMenuItem = item("Keep blob in corner while locked in", #selector(toggleCorner), "")
+        menu.addItem(cornerMenuItem)
         loginMenuItem = item("Open at login", #selector(toggleLogin), "")
         menu.addItem(loginMenuItem)
         menu.addItem(item("Morning check-in now", #selector(morningNow), ""))
@@ -88,6 +92,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let raw = sender.representedObject as? String, let t = Theme(rawValue: raw) { ThemeStore.shared.theme = t }
     }
     @objc func toggleLogin() { LoginItem.set(!LoginItem.isOn) }
+    @objc func toggleCorner() {
+        BlobController.staysInCorner.toggle()
+        applyCorner()
+    }
+    func applyCorner() {
+        guard store.state.session != nil, store.state.session?.isPaused != true else { return }
+        if BlobController.staysInCorner { blob.showHome() } else { blob.goHome() }
+    }
     @objc func openShortcuts() { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Shortcuts.app")) }
     @objc func toggleBar() { bar.toggle() }
     @objc func resetBar() { bar.placeRight(); bar.show() }
@@ -114,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         loginMenuItem.state = LoginItem.isOn ? .on : .off
+        cornerMenuItem.state = BlobController.staysInCorner ? .on : .off
         for (t, i) in themeItems { i.state = ThemeStore.shared.theme == t ? .on : .off }
         // re-check in case you just made the Shortcuts
         FocusSync.checkInstalled { [weak self] ok in self?.store.focusShortcutsMissing = !ok }

@@ -159,7 +159,15 @@ enum Rules {
         "com.apple.MobileSMS": "messages", "net.whatsapp.WhatsApp": "messages",
         "ru.keepcoder.Telegram": "messages"
     ]
-    static let blockApps: Set<String> = ["com.hnc.Discord", "com.apple.TV", "com.valvesoftware.steam", "com.apple.Photos", "com.apple.FaceTime"]
+    /// Clearly not for school or work: closed with no "tap me if yes".
+    static let blockApps: Set<String> = [
+        "com.hnc.Discord", "com.apple.TV", "com.valvesoftware.steam", "com.apple.Photos", "com.apple.FaceTime",
+        "com.apple.findmy", "com.apple.PhotoBooth", "com.apple.Maps", "com.apple.weather", "com.apple.AppStore",
+        "com.apple.Home", "com.apple.Chess", "com.apple.games", "com.apple.GenerativePlaygroundApp",
+        "com.netflix.Netflix", "com.amazon.aiv.AIVApp", "tv.twitch.studio", "com.roblox.RobloxPlayer",
+        "com.mojang.minecraftlauncher", "com.epicgames.EpicGamesLauncher", "net.battle.app",
+        "com.riotgames.LeagueofLegends.LeagueClient", "com.riotgames.RiotGames.RiotClient"
+    ]
     /// Call apps: left alone while you're on a call (mic in use).
     static let callApps: Set<String> = ["com.apple.FaceTime"]
     /// Plain study/work apps that never get questioned.
@@ -333,6 +341,7 @@ enum SelfTest {
             ("preview", app("com.apple.Preview"), "allowed"),
             ("unknown app (asked)", app("com.example.someapp"), "warn"),
             ("discord", app("com.hnc.Discord"), "block"),
+            ("find my", app("com.apple.findmy"), "block"),
             ("mail app", app("com.apple.mail"), "warn"),
             ("decision ≠ cis", web("https://example.com/decision", "decision trees"), "warn"),
         ]

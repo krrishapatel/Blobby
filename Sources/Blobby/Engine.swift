@@ -81,6 +81,7 @@ final class Engine {
     // MARK: session control
 
     func startSession(goal: String, end: Date?) {
+        pauseTimes = []
         store.startSession(goal: goal, end: end)
         store.state.session?.contextWords = Topics.contextWords(goal: goal, titles: courseTitles?() ?? [:])
         resetTracking()
@@ -152,12 +153,26 @@ final class Engine {
         }
     }
 
+    /// Your own pauses in the last hour (call auto-pauses don't count).
+    private var pauseTimes: [Date] = []
+
     func pause() {
         store.pause()
         FocusSync.turnOff()
         resetTracking()
-        blob.say(.calm, "paused ⏸ take a breather", for: 2.5)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { [weak self] in
+        let now = Date()
+        pauseTimes.append(now)
+        pauseTimes.removeAll { now.timeIntervalSince($0) > 3600 }
+        let n = pauseTimes.count
+        let wait: Double
+        if n >= 3 {
+            blob.sitCenter(.grumpy, "that's \(n) pauses this hour 😤 lock tf in", for: 4)
+            wait = 4.3
+        } else {
+            blob.say(.calm, "paused ⏸ take a breather", for: 2.5)
+            wait = 2.8
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             if self?.store.state.session?.isPaused == true { self?.blob.hide() }
         }
     }
@@ -205,6 +220,7 @@ final class Engine {
         morningCheck()
         announceScheduled()
         eveningCheck()
+        waterCheck()
         guard let s = store.state.session else { watchWhileNotLockedIn(); return }
         faceTimeCallCheck(s)
         guard let s = store.state.session, !s.isPaused else { return }   // paused: nothing gets blocked, timer is frozen
@@ -304,7 +320,7 @@ final class Engine {
         switch Rules.classify(ctx, session: s) {
         case .allowed:
             if peekedID == id { peekedID = nil; pendingApproval = nil; blob.goHome() }
-            else if blob.mode == .home { maybeCheer(s, now: now) }
+            else if blob.mode == .home || blob.mode == .hidden { maybeCheer(s, now: now) }
 
         case .limited(let key):
             var u = usage[key, default: []]
@@ -659,6 +675,25 @@ final class Engine {
             ?? later.map { "nothing on today, wanna pull in \(Rules.short($0))? tap me" }
             ?? "wanna lock in? tap me"
         blob.nudge("\(Int(spent / 60)) min on \(funLabel) 👀 " + ask)
+    }
+
+    /// About once an hour while you're on the Mac: a little "drink water" from the blob.
+    private var lastWater = Date()
+    private static let waterEvery: TimeInterval = 60 * 60
+    private static let waterLines = ["sip of water? 💧", "hydration check 💧", "drink some water pls 💧",
+                                     "water break 💧 then back to it", "your brain wants water 💧"]
+    private func waterCheck() {
+        let now = Date()
+        guard now.timeIntervalSince(lastWater) >= Self.waterEvery, !acting, blob.mode == .home || blob.mode == .hidden else { return }
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        guard idle < 60 else { return }   // only when you're actually here
+        lastWater = now
+        blob.say(.happy, Self.waterLines.randomElement()!, for: 4)
+        // not locked in: the corner blob normally isn't showing, so tuck it away again afterwards
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { [weak self] in
+            guard let self, self.store.state.session == nil, self.blob.mode == .home else { return }
+            self.blob.hide()
+        }
     }
 
     // MARK: Chrome's Gemini side panel

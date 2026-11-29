@@ -10,7 +10,7 @@ macOS 14+ with the Xcode command line tools.
 ./build.sh && cp -R Blobby.app /Applications/ && open /Applications/Blobby.app
 ```
 
-A drop icon appears in the menu bar and the blob sits in the top-right corner. Click the blob, or press ⌃⌥B from anywhere, to open the bar. Blobby opens at login by default; turn that off from the menu bar icon.
+A drop icon appears in the menu bar and the blob sits in the top-right corner. Click the blob, or press ⌃⌥B from anywhere, to open the bar. While you're locked in, the blob stays out of sight and only pops up when it has something to say; click the eye in the bar to keep it in the corner instead. Blobby opens at login by default; turn that off from the menu bar icon.
 
 The first time you lock in and switch to Chrome or Safari, macOS asks whether Blobby can control the browser. Allow it so the blob can read and close tabs. If you denied it, turn it on in System Settings → Privacy & Security → Automation → Blobby.
 

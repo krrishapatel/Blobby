@@ -128,17 +128,17 @@ struct JellyFace: View {
     }
 }
 
-/// The jelly plus whatever it's earned (🎀 🌸 🎓 👑), perched on its head.
+/// The jelly plus whatever it's earned (a bow, flower, cap or crown icon), perched on its head.
 struct BlobArt: View {
     var mood: Mood
     var accessory: String?
+    @ObservedObject private var themeStore = ThemeStore.shared   // redraw when the theme flips
     var body: some View {
         GeometryReader { g in
             JellyFace(mood: mood)
                 .overlay(alignment: .top) {
                     if let accessory {
-                        Text(accessory)
-                            .font(.system(size: g.size.height * 0.42))
+                        Icons.look(accessory, size: g.size.height * 0.36)
                             .rotationEffect(.degrees(14))
                             .offset(x: g.size.width * 0.16, y: -g.size.height * 0.26)
                     }
@@ -182,7 +182,7 @@ struct BlobView: View {
         VStack(spacing: 1) {
             Spacer(minLength: 0)
             if let b = model.bubble {
-                Text(b)
+                Icons.text(b)
                     .font(.system(size: 12, weight: .semibold, design: .rounded))
                     .foregroundColor(Palette.ink)
                     .multilineTextAlignment(.center)
@@ -384,18 +384,36 @@ final class BlobController {
         panel.ignoresMouseEvents = !clickable
     }
 
+    /// Off (default): during a lock-in the blob stays out of sight and only pops up when it has something to say.
+    /// On: it sits in the corner the whole time. Toggle from the menu bar icon.
+    static var staysInCorner: Bool {
+        get { UserDefaults.standard.bool(forKey: "blobStaysInCorner") }
+        set { UserDefaults.standard.set(newValue, forKey: "blobStaysInCorner") }
+    }
+
     func showHome() {
         ensureVisible()
         if mode == .hidden { mode = .home }   // goHome() skips a hidden blob, which left it stuck below the screen
-        goHome()
+        if Self.staysInCorner { goHome() } else { say(.happy, "locked in 💪 I'll pop up if you drift", for: 2.5) }
     }
 
     func hide() { gen += 1; mode = .hidden; model.visible = false; panel.orderOut(nil) }
 
     func goHome() {
         guard mode != .hidden else { return }
+        if !Self.staysInCorner { tuckAway(); return }
         set(.calm, nil, clickable: false, mode: .home)
         move(to: home)
+    }
+
+    /// Slides down out of sight from its corner, then hides.
+    private func tuckAway() {
+        set(.calm, nil, clickable: false, mode: .home)
+        let g = gen
+        move(to: NSPoint(x: home.x, y: home.y - size.height - 40)) { [weak self] in
+            guard let self, self.gen == g else { return }
+            self.hide()
+        }
     }
 
     /// Pops up from the corner with a question/warning.
