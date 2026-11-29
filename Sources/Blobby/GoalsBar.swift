@@ -79,6 +79,7 @@ struct MiniBlob: View {
 }
 
 struct GoalsBarView: View {
+    @ObservedObject private var themeStore = ThemeStore.shared
     @ObservedObject var store: Store
     @ObservedObject var ui: BarUI
     @ObservedObject var feeds: Feeds
@@ -108,6 +109,14 @@ struct GoalsBarView: View {
     static let quitPhrase = "i am choosing to stop"
 
     var body: some View {
+        // crossfade the old and new colors when the theme flips
+        ZStack {
+            themed.id(themeStore.theme).transition(.opacity)
+        }
+        .animation(.easeInOut(duration: 0.35), value: themeStore.theme)
+    }
+
+    private var themed: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if ui.expanded {
                 pill
@@ -118,7 +127,8 @@ struct GoalsBarView: View {
         }
         .padding(8)
         .frame(width: ui.expanded ? 450 : nil)
-        .tint(Palette.stroke)   // pink typing cursor and accents instead of system blue
+        .tint(Palette.stroke)   // theme-colored typing cursor and accents instead of system blue
+        .focusEffectDisabled()   // no blue focus ring around text boxes
         // content stays pinned to the top while the window animates to its new size (no bump)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         .onChange(of: ui.focusRequest) {
@@ -153,7 +163,7 @@ struct GoalsBarView: View {
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
                     Text(Self.clock(s, now: ctx.date))
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(s.isTimeUp ? Color.pink : Color.secondary)
+                        .foregroundStyle(s.isTimeUp ? Palette.stroke : Color.secondary)
                 }
             }
         }
@@ -186,16 +196,25 @@ struct GoalsBarView: View {
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
                     Label(Self.clock(s, now: ctx.date), systemImage: "clock")
                         .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(s.end.map { ctx.date >= $0 } == true ? Color.pink : Color.secondary)
+                        .foregroundStyle(s.end.map { ctx.date >= $0 } == true ? Palette.stroke : Color.secondary)
                 }
             }
-            Image(systemName: ui.expanded ? "chevron.up" : "chevron.down")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Button { NSApp.terminate(nil) } label: {
-                Image(systemName: "power").font(.system(size: 9, weight: .semibold))
+            // chevron, theme blob, quit: packed tight together
+            HStack(spacing: 5) {
+                Image(systemName: ui.expanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                // tap to switch pink ↔ lavender
+                Button { withAnimation(.easeInOut(duration: 0.2)) { themeStore.toggle() } } label: {
+                    ThemeBuddy(theme: themeStore.theme)
+                }
+                .buttonStyle(.plain)
+                .help(themeStore.theme == .pink ? "Switch to lavender" : "Switch to pink")
+                Button { NSApp.terminate(nil) } label: {
+                    Image(systemName: "power").font(.system(size: 9, weight: .semibold))
+                }
+                .buttonStyle(.plain).foregroundStyle(.tertiary).help("Quit Blobby")
             }
-            .buttonStyle(.plain).foregroundStyle(.tertiary).help("Quit Blobby")
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .background(Capsule().fill(Color(nsColor: .windowBackgroundColor)))
@@ -504,7 +523,7 @@ struct GoalsBarView: View {
                     Spacer()
                     Button("+15 min") { actions.extend(15) }
                     Button("+30 min") { actions.extend(30) }
-                    Button("I'm done") { actions.end() }.buttonStyle(.borderedProminent).tint(.pink)
+                    Button("I'm done") { actions.end() }.buttonStyle(.borderedProminent).tint(Palette.stroke)
                 }
             }
             Text("Allowed when the tab, email or file mentions").font(.caption).foregroundStyle(.secondary)
@@ -881,10 +900,7 @@ struct GoalsBarView: View {
                 Spacer()
                 if !open.isEmpty && Calendar.current.component(.hour, from: Date()) >= 23 {
                     Button("move unfinished to tomorrow") { withAnimation { store.moveUnfinishedToTomorrow() } }
-                        .buttonStyle(.link).font(.caption)
-                }
-                if !done.isEmpty {
-                    Button("Clear done") { store.clearDone() }.buttonStyle(.link).font(.caption)
+                        .buttonStyle(.plain).font(.caption).foregroundStyle(Palette.stroke)
                 }
                 if feeds.anyConnected {
                     Button { ui.showConnect.toggle() } label: { Image(systemName: "gearshape").font(.system(size: 11)) }
@@ -899,7 +915,7 @@ struct GoalsBarView: View {
                             .padding(.top, 1)
                             .contentShape(Rectangle())
                             .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { store.toggle(t.id) } }
-                        if ui.editingTask == t.id && !t.done {
+                        if ui.editingTask == t.id {
                             // only an edit box while editing; clearing the text removes the item
                             TextField("", text: Binding(get: { t.text }, set: { store.renameTask(t.id, $0) }), axis: .vertical)
                                 .textFieldStyle(.plain)
@@ -914,7 +930,7 @@ struct GoalsBarView: View {
                                 .foregroundStyle(t.done ? .secondary : .primary)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .contentShape(Rectangle())
-                                .onTapGesture { if !t.done { ui.editingTask = t.id } }
+                                .onTapGesture { ui.editingTask = t.id }
                         }
                         Spacer(minLength: 4)
                         if t.isDaily {
@@ -1025,6 +1041,26 @@ struct PinkRing: View {
     }
 }
 
+/// The theme switch: a tiny blob in the current theme color. Tap it to switch pink ↔ lavender.
+struct ThemeBuddy: View {
+    var theme: Theme
+    private var fill: Color { Color(hex: theme == .lavender ? 0xD9D2F7 : 0xF4C0D1) }
+    private var stroke: Color { Color(hex: theme == .lavender ? 0xA99BE6 : 0xED93B1) }
+    private var ink: Color { Color(hex: theme == .lavender ? 0x2E2560 : 0x4B1528) }
+    var body: some View {
+        ZStack {
+            JellyShape().fill(fill)
+            JellyShape().stroke(stroke, lineWidth: 1)
+            HStack(spacing: 3) {
+                Circle().fill(ink).frame(width: 2, height: 2)
+                Circle().fill(ink).frame(width: 2, height: 2)
+            }
+            .offset(y: 1)
+        }
+        .frame(width: 15, height: 13)
+    }
+}
+
 struct MovesWindow: ViewModifier {
     let ui: BarUI
     let onTap: () -> Void
@@ -1040,7 +1076,10 @@ struct MovesWindow: ViewModifier {
                     if start == nil { start = m; origin = w.frame.origin; moved = false }
                     guard let start, let origin else { return }
                     if hypot(m.x - start.x, m.y - start.y) > 3 { moved = true }
-                    if moved { w.setFrameOrigin(NSPoint(x: origin.x + m.x - start.x, y: origin.y + m.y - start.y)) }
+                    if moved {
+                        let r = NSRect(origin: NSPoint(x: origin.x + m.x - start.x, y: origin.y + m.y - start.y), size: w.frame.size)
+                        w.setFrameOrigin(ScreenClamp.clamp(r).origin)
+                    }
                 }
                 .onEnded { _ in
                     if !moved { onTap() }
@@ -1083,12 +1122,14 @@ struct TaskDropDelegate: DropDelegate {
 
 final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+    /// Let it go right up to (and over) the menu bar instead of macOS pushing it back down.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { ScreenClamp.clamp(frameRect) }
 
     /// Pink blinking cursor in every text box (the default is system blue).
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
         let ok = super.makeFirstResponder(responder)
         if let tv = firstResponder as? NSTextView {
-            tv.insertionPointColor = NSColor(red: 0xED / 255, green: 0x93 / 255, blue: 0xB1 / 255, alpha: 1)
+            tv.insertionPointColor = MainActor.assumeIsolated { Palette.nsStroke }
         }
         return ok
     }

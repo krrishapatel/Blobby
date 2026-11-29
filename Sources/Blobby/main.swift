@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var status: NSStatusItem!
     var hotKey: HotKey?
     var loginMenuItem: NSMenuItem!
+    var themeItems: [Theme: NSMenuItem] = [:]
 
     func applicationDidFinishLaunching(_ note: Notification) {
         blob = BlobController()
@@ -38,6 +39,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Show / hide goals bar", #selector(toggleBar), "b"))
         menu.addItem(item("Move bar back to the right", #selector(resetBar), ""))
         menu.addItem(.separator())
+        let themeMenu = NSMenu()
+        for t in Theme.allCases {
+            let i = item(t.title, #selector(pickTheme(_:)), "")
+            i.representedObject = t.rawValue
+            themeItems[t] = i
+            themeMenu.addItem(i)
+        }
+        let themeRoot = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
+        themeRoot.submenu = themeMenu
+        menu.addItem(themeRoot)
         loginMenuItem = item("Open at login", #selector(toggleLogin), "")
         menu.addItem(loginMenuItem)
         menu.addItem(item("Morning check-in now", #selector(morningNow), ""))
@@ -70,6 +81,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func lockIn() { bar.hotKeyPressed() }
     @objc func nightNow() { engine.nightCheckIn(always: true) }
     @objc func morningNow() { engine.startMorning(); bar.panel.makeKey() }
+    @objc func pickTheme(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let t = Theme(rawValue: raw) { ThemeStore.shared.theme = t }
+    }
     @objc func toggleLogin() { LoginItem.set(!LoginItem.isOn) }
     @objc func openShortcuts() { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Shortcuts.app")) }
     @objc func toggleBar() { bar.toggle() }
@@ -91,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         loginMenuItem.state = LoginItem.isOn ? .on : .off
+        for (t, i) in themeItems { i.state = ThemeStore.shared.theme == t ? .on : .off }
         // re-check in case you just made the Shortcuts
         FocusSync.checkInstalled { [weak self] ok in self?.store.focusShortcutsMissing = !ok }
     }

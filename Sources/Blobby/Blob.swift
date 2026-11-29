@@ -3,12 +3,34 @@ import SwiftUI
 
 enum Mood { case calm, curious, mad, grumpy, happy, tapping, sleepy }
 
+enum Theme: String, CaseIterable {
+    case pink, lavender
+    var title: String { self == .pink ? "Pink" : "Lavender" }
+}
+
+/// Remembers the theme and tells every view to redraw when it changes.
+@MainActor
+final class ThemeStore: ObservableObject {
+    static let shared = ThemeStore()
+    @Published var theme: Theme {
+        didSet { UserDefaults.standard.set(theme.rawValue, forKey: "theme") }
+    }
+    private init() { theme = Theme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .pink }
+    func toggle() { theme = theme == .pink ? .lavender : .pink }
+}
+
+/// Every blob/bar color, in pink or lavender.
 enum Palette {
-    static let fill = Color(hex: 0xF4C0D1)
-    static let angry = Color(hex: 0xF5A9BE)
-    static let stroke = Color(hex: 0xED93B1)
-    static let shine = Color(hex: 0xFBEAF0)
-    static let ink = Color(hex: 0x4B1528)
+    private static var lav: Bool { MainActor.assumeIsolated { ThemeStore.shared.theme == .lavender } }
+    static var fill: Color   { Color(hex: lav ? 0xD9D2F7 : 0xF4C0D1) }
+    static var angry: Color  { Color(hex: lav ? 0xC6BBF1 : 0xF5A9BE) }
+    static var stroke: Color { Color(hex: lav ? 0xA99BE6 : 0xED93B1) }
+    static var shine: Color  { Color(hex: lav ? 0xF1EEFD : 0xFBEAF0) }
+    static var ink: Color    { Color(hex: lav ? 0x2E2560 : 0x4B1528) }
+    static var nsStroke: NSColor {
+        lav ? NSColor(red: 0xA9 / 255, green: 0x9B / 255, blue: 0xE6 / 255, alpha: 1)
+            : NSColor(red: 0xED / 255, green: 0x93 / 255, blue: 0xB1 / 255, alpha: 1)
+    }
 }
 
 extension Color {
@@ -141,10 +163,19 @@ struct TabChip: View {
 
 struct BlobView: View {
     @ObservedObject var model: BlobModel
+    @ObservedObject private var themeStore = ThemeStore.shared
     var onTap: () -> Void
     var onDrag: (Bool) -> Void = { _ in }   // true while dragging, false when let go
 
     var body: some View {
+        // crossfade the old and new colors when the theme flips
+        ZStack {
+            themed.id(themeStore.theme).transition(.opacity)
+        }
+        .animation(.easeInOut(duration: 0.35), value: themeStore.theme)
+    }
+
+    private var themed: some View {
         VStack(spacing: 1) {
             Spacer(minLength: 0)
             if let b = model.bubble {
@@ -188,6 +219,32 @@ struct BlobView: View {
     }
 }
 
+/// A panel macOS doesn't push away from the menu bar or screen edges.
+final class FreePanel: NSPanel {
+    /// Only the blob itself (bottom-middle of this window) has to stay on screen. The rest of the window is
+    /// empty room for speech bubbles, so it's allowed to hang off the edge.
+    override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect {
+        let blob = NSPoint(x: r.midX, y: r.minY + 25)
+        guard let f = (NSScreen.screens.first { NSPointInRect(blob, $0.frame) } ?? NSScreen.main)?.frame else { return r }
+        var o = r.origin
+        o.x = min(max(o.x, f.minX - r.width / 2 + 26), f.maxX - r.width / 2 - 26)
+        o.y = min(max(o.y, f.minY), f.maxY - 50)
+        return NSRect(origin: o, size: r.size)
+    }
+}
+
+/// Keeps a window fully on its screen (menu bar area included, but never off the edge).
+enum ScreenClamp {
+    static func clamp(_ r: NSRect) -> NSRect {
+        let mid = NSPoint(x: r.midX, y: r.midY)
+        guard let f = (NSScreen.screens.first { NSPointInRect(mid, $0.frame) } ?? NSScreen.main)?.frame else { return r }
+        var o = r.origin
+        o.x = min(max(o.x, f.minX), f.maxX - r.width)
+        o.y = min(max(o.y, f.minY), f.maxY - r.height)
+        return NSRect(origin: o, size: r.size)
+    }
+}
+
 final class ClickThroughHost<V: View>: NSHostingView<V> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
@@ -206,7 +263,7 @@ final class BlobController {
     private var size: NSSize { Self.size }
 
     init() {
-        panel = NSPanel(contentRect: NSRect(origin: .zero, size: Self.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel = FreePanel(contentRect: NSRect(origin: .zero, size: Self.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -252,7 +309,15 @@ final class BlobController {
         let m = NSEvent.mouseLocation
         if active {
             if dragStart == nil { dragStart = (m, panel.frame.origin); model.walking = true }
-            if let s = dragStart { panel.setFrameOrigin(NSPoint(x: s.origin.x + m.x - s.mouse.x, y: s.origin.y + m.y - s.mouse.y)) }
+            if let s = dragStart {
+                // keep the blob itself on screen (its window has empty space above it for speech bubbles)
+                var o = NSPoint(x: s.origin.x + m.x - s.mouse.x, y: s.origin.y + m.y - s.mouse.y)
+                if let f = (NSScreen.screens.first { NSPointInRect(NSEvent.mouseLocation, $0.frame) } ?? NSScreen.main)?.frame {
+                    o.x = min(max(o.x, f.minX - size.width / 2 + 26), f.maxX - size.width / 2 - 26)
+                    o.y = min(max(o.y, f.minY), f.maxY - 50)
+                }
+                panel.setFrameOrigin(o)
+            }
         } else {
             dragStart = nil
             model.walking = false
