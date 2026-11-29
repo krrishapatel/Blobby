@@ -1,6 +1,6 @@
 # Blobby 🫧
 
-A macOS menu bar app that keeps you on task. You say what you're working on, and a jelly blob watches the front app and your browser tabs. Anything off-task gets a short warning, then the blob walks over and closes the tab or hides the app. It also keeps your to-dos, long-term goals and daily check-ins in a small bar in the corner of your screen.
+A macOS menu bar app that keeps you on task. You say what you're working on, and a jelly blob watches the front app and your browser tabs. Anything off-task gets a short warning, then the blob walks over and closes the tab or quits the app. It also keeps your to-dos, long-term goals and daily check-ins in a small bar in the corner of your screen.
 
 ## Run it
 
@@ -19,8 +19,9 @@ The first time you lock in and switch to Chrome or Safari, macOS asks whether Bl
 - Type what you're working on (for example `stats exam`), pick a time, and click Lock in. The timer defaults to 60 minutes, and you can also type a time, like `essay until 6pm`.
 - Anything that mentions your task in the URL, tab title, email subject or file path is allowed. Known distractions are closed after a few seconds, and unfamiliar sites get a warning you can dismiss by clicking the blob.
 - Goals about interviews or jobs allow job boards and interview prep sites.
-- Background tabs on blocked sites are closed too, and so is a show playing in picture-in-picture on the side.
-- Music and messaging apps get short visits before they're hidden. If the mouse and keyboard sit idle for a couple of minutes, the blob taps on the screen until you're back.
+- Shows and movies are closed even in background tabs or picture-in-picture on the side. Other background tabs are left alone.
+- AI chats (ChatGPT, Claude, Gemini…) are read: a chat about something else gets a warning, then closes. To cover Chrome's Gemini side panel too, allow Blobby in System Settings → Privacy & Security → Accessibility.
+- Music apps get short visits before they're hidden so the music keeps playing. Messaging apps get short visits before they're closed. If the mouse and keyboard sit idle for a couple of minutes, the blob taps on the screen until you're back.
 - Switching apps and tabs constantly gets a nudge, and so do long stretches on feeds or video sites when you're not locked in.
 - When the timer runs out, the blob asks whether you want to keep going. Ending early means typing `i am choosing to stop`.
 

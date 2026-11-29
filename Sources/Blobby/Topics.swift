@@ -107,7 +107,8 @@ enum Topics {
     private static let offTopicRegex = try! NSRegularExpression(
         pattern: "(?<![a-z0-9])(" + offTopic.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|") + ")(?![a-z0-9])")
 
-    /// Your task's words anywhere → on task. Otherwise a clearly-off-topic word → off topic. Otherwise unclear.
+    /// Your task's words anywhere → on task. Otherwise a clearly-off-topic word → off topic. Otherwise, if we know
+    /// the subject's words and a longer chat uses none of them → off topic. Otherwise unclear.
     static func read(_ raw: String, keywords: [String], context: [String]) -> ChatRead {
         let text = raw.lowercased()
         if Keywords.firstMatch(in: text, keywords + context) != nil { return .onTask }
@@ -115,6 +116,8 @@ enum Topics {
         if let m = offTopicRegex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) {
             return .offTopic(ns.substring(with: m.range(at: 1)))
         }
+        // We know the subject's vocabulary (a class) and a real chat never uses any of it → it's about something else.
+        if !context.isEmpty && text.count > 300 { return .offTopic("") }
         return .unclear
     }
 }

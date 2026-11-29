@@ -148,6 +148,10 @@ enum Rules {
     ]
     static let email = ["mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com", "mail.yahoo.com", "icloud.com"]
     static let video = ["youtube.com", "youtu.be"]
+    /// Shows and movies: closed even as a background tab, since they can play on the side.
+    static let streaming = ["netflix.com", "hulu.com", "disneyplus.com", "max.com", "hbomax.com", "twitch.tv", "primevideo.com",
+                            "peacocktv.com", "paramountplus.com", "crunchyroll.com", "tubitv.com", "pluto.tv", "hotstar.com",
+                            "zee5.com", "kissasian.com", "dramacool.com"]
     static let searchAndAI = ["google.com", "bing.com", "duckduckgo.com", "chatgpt.com", "claude.ai", "perplexity.ai", "gemini.google.com"]
 
     static let limitedApps: [String: String] = [
@@ -276,9 +280,10 @@ enum Rules {
     /// in picture-in-picture (unless the tab mentions your task, like a lecture).
     static func closeInBackground(_ c: Ctx, session s: Session, pipShowing: Bool) -> Bool {
         guard let host = c.host else { return false }
-        if case .block = classify(c, session: s) { return true }
+        // Background tabs are left alone (job sites, Discord, feeds…) unless they're a show you could be watching.
+        if case .block = classify(c, session: s), matches(host, streaming + extraBlocked) { return true }
         guard pipShowing, Keywords.firstMatch(in: c.haystack, s.keywords) == nil, !s.approvedHosts.contains(host) else { return false }
-        if matches(host, video) || matches(host, hardBlock + extraBlocked) { return true }
+        if matches(host, video + streaming + extraBlocked) { return true }
         // unknown streaming sites: off-topic tabs that look like a show/movie page
         if case .warn = classify(c, session: s) {
             let streamy = ["watch", "episode", "season", "movie", "series", "stream", "/ep-", "/ep/", "drama", "anime"]
@@ -414,7 +419,8 @@ enum SelfTest {
         func bg(_ url: String, _ title: String, pip: Bool) -> Bool {
             Rules.closeInBackground(web(url, title), session: s, pipShowing: pip)
         }
-        check("side: instagram tab always closes", bg("https://www.instagram.com/", "Instagram", pip: false))
+        check("side: instagram/job/discord background tabs stay", !bg("https://www.instagram.com/", "Instagram", pip: false)
+              && !bg("https://www.linkedin.com/jobs/", "Jobs", pip: false) && !bg("https://discord.com/channels/1/2", "general", pip: true))
         check("side: netflix/primevideo close", bg("https://www.netflix.com/watch/1", "Netflix", pip: false) && bg("https://www.primevideo.com/x", "Prime", pip: false))
         check("side: youtube only closes when a video is floating", !bg("https://www.youtube.com/watch?v=1", "vlog", pip: false) && bg("https://www.youtube.com/watch?v=1", "vlog", pip: true))
         check("side: lecture video mentioning the class stays", !bg("https://www.youtube.com/watch?v=2", "BIO 2100 Lecture 4", pip: true))
@@ -445,9 +451,9 @@ enum SelfTest {
               && Rules.classify(web("https://us02web.zoom.us/j/123", "Zoom"), session: s).kind == "allowed"
               && Rules.classify(app("us.zoom.xos"), session: s).kind == "allowed"
               && Rules.classify(app("com.hnc.Discord"), session: s).kind == "block")
-        check("discord web: closes even if the page mentions your task",
+        check("discord web: closes in front even if it mentions your task, left alone as a background tab",
               Rules.classify(web("https://discord.com/channels/1/2", "BIO 2100 study server"), session: s).kind == "block"
-              && Rules.closeInBackground(web("https://discord.com/channels/1/2", "general"), session: s, pipShowing: false))
+              && !Rules.closeInBackground(web("https://discord.com/channels/1/2", "general"), session: s, pipShowing: false))
         let exam = Session(goal: "bio 2100 exam prep", keywords: Keywords.extract("bio 2100 exam prep"), start: Date())
         let interview = Session(goal: "interview prep", keywords: Keywords.extract("interview prep"), start: Date())
         check("school session: ed / gradescope / any canvas course allowed",
@@ -469,6 +475,8 @@ enum SelfTest {
         check("chat: on-task text", Topics.read("Explain how the Krebs cycle makes ATP in the cell", keywords: kw, context: ctxWords) == .onTask)
         check("chat: off-topic text", Topics.read("best restaurants in nyc for a birthday dinner", keywords: kw, context: ctxWords) == .offTopic("restaurants"))
         check("chat: unclear text", Topics.read("hey can you help me with something", keywords: kw, context: ctxWords) == .unclear)
+        let longOff = String(repeating: "Octopuses have three hearts and blue blood, and each arm can taste and touch on its own. ", count: 5)
+        check("chat: long chat with none of the subject's words is off topic", Topics.read(longOff, keywords: kw, context: ctxWords) == .offTopic(""))
         let dbWords = Topics.contextWords(goal: "databases exam", titles: [:])
         check("chat: db question on-task", Topics.read("difference between a B+ tree and hash index for range queries", keywords: Keywords.extract("databases exam"), context: dbWords) == .onTask)
         check("canvas url normalize", Feeds.normalize("canvas.example.edu/courses/1") == "https://canvas.example.edu")

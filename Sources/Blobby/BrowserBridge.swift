@@ -87,12 +87,14 @@ final class BrowserBridge {
         guard NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty == false else { done([]); return }
         let app = id == Self.safari ? "Safari" : "Google Chrome"
         let titleProp = id == Self.safari ? "name" : "title"
+        // the separator is made outside the tell block: inside it, `tab` means a browser tab, not a tab character
         let src = """
+        set sep to character id 9
         tell application "\(app)"
           set out to ""
           repeat with w from 1 to count of windows
             repeat with t from 1 to count of tabs of window w
-              set out to out & w & tab & t & tab & (URL of tab t of window w) & tab & (\(titleProp) of tab t of window w) & linefeed
+              set out to out & w & sep & t & sep & (URL of tab t of window w) & sep & (\(titleProp) of tab t of window w) & linefeed
             end repeat
           end repeat
           return out

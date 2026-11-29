@@ -221,6 +221,7 @@ final class Engine {
 
         sideTick += 1
         if sideTick % 5 == 0 { closeBlockedAppsInBackground(s); sideCheck(s) }
+        if sideTick % 5 == 0 { panelCheck(s) }
 
         // A tab read that hangs (e.g. macOS permission popup open) shouldn't freeze the blob forever.
         if querying, Date().timeIntervalSince(queryStarted) > 5 { querying = false; queryToken += 1 }
@@ -312,8 +313,7 @@ final class Engine {
             usage[key] = u
             let overBudget = u.count > Rules.limitedHourly
             if t >= Rules.limitedVisit || overBudget {
-                act(ctx, pid: pid, hideApp: true,
-                    after: overBudget ? "that's your \(key) budget for the hour 🎧" : "back to it 🎶")
+                act(ctx, pid: pid, after: overBudget ? "that's your \(key) budget for the hour 🎧" : "back to it 🎶")
             } else if t >= Rules.limitedVisit - 5, peekedID != id {
                 peekedID = id
                 blob.peek(.curious, "5 more secs… 🎵", clickable: false)
@@ -321,7 +321,7 @@ final class Engine {
 
         case .warn(let grace, let line):
             if t >= grace {
-                act(ctx, pid: pid, hideApp: false, after: nil)
+                act(ctx, pid: pid, after: nil)
             } else if peekedID != id {
                 peekedID = id
                 pendingApproval = ctx.host ?? ctx.bundleID
@@ -330,7 +330,7 @@ final class Engine {
 
         case .block(let line):
             if t >= Rules.blockGrace {
-                act(ctx, pid: pid, hideApp: false, after: nil)
+                act(ctx, pid: pid, after: nil)
             } else if peekedID != id {
                 peekedID = id
                 blob.peek(.mad, line, clickable: false)
@@ -380,9 +380,9 @@ final class Engine {
     private func finishSideCheck(_ toClose: [(String, [BrowserBridge.TabRef])], pip: (owner: String, frame: NSRect)?) {
         guard store.state.session != nil, !toClose.isEmpty, !acting else {
             sideBusy = false
-            // system PiP (Safari/TV) with nothing to close in a browser: hide the TV app if that's the source
+            // system PiP (Safari/TV) with nothing to close in a browser: quit the TV app if that's the source
             if pip?.owner == "PIPAgent", let tv = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TV").first {
-                tv.hide()
+                tv.terminate()
             }
             return
         }
@@ -412,7 +412,11 @@ final class Engine {
     /// Returns true if it handled this tick; false = unclear, fall back to the normal "tap me if yes" question.
     private func handleChat(_ ctx: Ctx, _ s: Session, id: String, pid: pid_t, now: Date) -> Bool {
         guard ctx.isBrowser, let host = ctx.host, Rules.matches(host, Topics.chatSites) else { return false }
-        let context = s.contextWords ?? []
+        var context = s.contextWords ?? []
+        if context.isEmpty, let titles = courseTitles?(), !titles.isEmpty {   // course titles may have loaded after you locked in
+            context = Topics.contextWords(goal: s.goal, titles: titles)
+            if !context.isEmpty { store.state.session?.contextWords = context }
+        }
         let fromTitle = Topics.read(ctx.title ?? "", keywords: s.keywords, context: context)
         // refresh the page read at most every 20 seconds
         if !chatReading, chatRead?.id != id || now.timeIntervalSince(chatRead!.at) > 20 {
@@ -422,7 +426,7 @@ final class Engine {
                 self.chatReading = false
                 if let text {
                     self.chatRead = (id, Date(), Topics.read(text, keywords: s.keywords, context: context))
-                    if self.store.chatHint != nil { self.store.chatHint = nil }
+                    if self.store.chatHint?.contains("JavaScript") == true { self.store.chatHint = nil }
                 } else {
                     self.chatRead = (id, Date(), fromTitle)
                     let app = ctx.bundleID == BrowserBridge.safari ? "Safari → Develop" : "Chrome → View → Developer"
@@ -438,15 +442,15 @@ final class Engine {
             if peekedID == id { peekedID = nil; pendingApproval = nil; blob.goHome() }
             return true
         case .offTopic(let word):
-            // warn first; close only if you're still on it 20s later (tap the blob to keep it)
+            // warn first; close only if you're still on it 15s later (tap the blob to keep it)
             if offTopicSince == nil {
                 offTopicSince = now
                 peekedID = id
                 pendingApproval = host
-                blob.peek(.curious, "that chat's about \(word), not \(Rules.short(s.goal)) 👀 tap me if it is", clickable: true)
-            } else if now.timeIntervalSince(offTopicSince!) >= 20 {
+                blob.peek(.curious, (word.isEmpty ? "that chat isn't about" : "that chat's about \(word), not") + " \(Rules.short(s.goal)) 👀 tap me if it is", clickable: true)
+            } else if now.timeIntervalSince(offTopicSince!) >= 15 {
                 offTopicSince = nil
-                act(ctx, pid: pid, hideApp: false, after: nil)
+                act(ctx, pid: pid, after: nil)
             }
             return true
         case .unclear:
@@ -456,7 +460,7 @@ final class Engine {
     }
 
     /// Blob walks over and closes the tab (or hides the app).
-    private func act(_ ctx: Ctx, pid: pid_t, hideApp: Bool, after line: String?) {
+    private func act(_ ctx: Ctx, pid: pid_t, after line: String?) {
         acting = true
         let now = Date()
         offenses.append(now)
@@ -466,14 +470,14 @@ final class Engine {
 
         var target: NSPoint?
         if let r = WindowInfo.frontWindow(pid: pid) {
-            target = ctx.isBrowser && !hideApp
+            target = ctx.isBrowser
                 ? NSPoint(x: r.minX + min(240, r.width * 0.3), y: r.maxY - 18)   // the tab strip
                 : NSPoint(x: r.midX, y: r.maxY - 14)                             // title bar
         }
 
         blob.grab(at: target, label: ctx.label, perform: { [weak self] in
             guard let self else { return }
-            if ctx.isBrowser && !hideApp {
+            if ctx.isBrowser {
                 self.bridge.closeTab(ctx.bundleID, ifHost: ctx.host) { closed in
                     guard closed, let url = ctx.url, self.store.state.session != nil else { return }
                     self.store.state.later.insert(LaterItem(url: url, title: ctx.title ?? url), at: 0)
@@ -481,8 +485,9 @@ final class Engine {
                 }
             } else if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                       let app = NSRunningApplication(processIdentifier: pid) {
-                // blocked apps (FaceTime, Discord, TV…) get closed; time-limited ones (Spotify, Messages) just hidden
-                if let id = app.bundleIdentifier, Rules.blockApps.contains(id) { app.terminate() } else { app.hide() }
+                // music keeps playing in the background (just hidden); everything else off-task gets quit
+                // (apps with unsaved work still ask to save first)
+                if let id = app.bundleIdentifier, Rules.limitedApps[id] == "music" { app.hide() } else { app.terminate() }
             }
         }, done: { [weak self] in
             guard let self else { return }
@@ -496,8 +501,10 @@ final class Engine {
                 self.blob.say(.calm, goal.reminder, for: 5)
             } else if let line {
                 self.blob.say(.calm, line, for: 2.5)
-            } else {
+            } else if ctx.isBrowser {
                 self.blob.say(.calm, "saved it to “closed for later” 💗", for: 2.5)
+            } else {
+                self.blob.say(.calm, "closed \(ctx.label) 👋", for: 2.5)
             }
         })
     }
@@ -654,13 +661,62 @@ final class Engine {
         blob.nudge("\(Int(spent / 60)) min on \(funLabel) 👀 " + ask)
     }
 
+    // MARK: Chrome's Gemini side panel
+
+    private var panelBusy = false
+    private var panelWarnedAt: Date?
+    private var panelOkUntil: Date?
+
+    /// Reads Chrome's Gemini side panel (needs Accessibility). Off-topic → warn, then close it 15s later.
+    private func panelCheck(_ s: Session) {
+        guard !panelBusy, !acting,
+              !NSRunningApplication.runningApplications(withBundleIdentifier: SidePanel.chrome).isEmpty else { return }
+        guard SidePanel.allowed else {
+            SidePanel.askIfNeeded()
+            let hint = "To let Blobby check Chrome's Gemini side panel, turn on Blobby in System Settings → Privacy & Security → Accessibility."
+            if store.chatHint != hint { store.chatHint = hint }
+            return
+        }
+        if let until = panelOkUntil, until > Date() { return }
+        panelBusy = true
+        SidePanel.read { [weak self] panels in
+            guard let self else { return }
+            self.panelBusy = false
+            guard let s = self.store.state.session, !s.isPaused, !self.acting else { return }
+            let off = panels.first { p in
+                if case .offTopic = Topics.read(p.text, keywords: s.keywords, context: s.contextWords ?? []) { return true }
+                return false
+            }
+            guard let off else { self.panelWarnedAt = nil; return }
+            if let warned = self.panelWarnedAt, Date().timeIntervalSince(warned) >= 15 {
+                self.panelWarnedAt = nil
+                self.bump("gemini panel")
+                if off.close != nil {
+                    SidePanel.close(off)
+                    self.blob.say(.calm, "closed the gemini panel 👋", for: 3)
+                } else {
+                    self.blob.say(.grumpy, "close that gemini panel pls 🙅", for: 5)
+                }
+            } else if self.panelWarnedAt == nil {
+                self.panelWarnedAt = Date()
+                self.pendingApproval = "gemini-panel"
+                self.blob.peek(.curious, "that gemini chat isn't about \(Rules.short(s.goal)) 👀 tap me if it is", clickable: true)
+            }
+        }
+    }
+
     private func blobTapped() {
         if store.state.session == nil {   // tapped a "wanna lock in?" nudge
             blob.hide()
             onNudgeTap?()
             return
         }
-        if pendingApproval != nil, blob.isPeeking {
+        if pendingApproval == "gemini-panel", blob.isPeeking {
+            panelOkUntil = Date().addingTimeInterval(600)   // leave the panel alone for 10 minutes
+            panelWarnedAt = nil
+            pendingApproval = nil
+            blob.say(.happy, "ok, this time 🫡", for: 2)
+        } else if pendingApproval != nil, blob.isPeeking {
             visitApproved = hostID   // just this visit
             pendingApproval = nil
             peekedID = nil

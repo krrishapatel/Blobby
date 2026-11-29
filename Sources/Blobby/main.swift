@@ -101,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "night": nightNow()
             case "lockin": lockIn()
             case "preview": engine.previewLooks()
+            case "axdump": SidePanel.dump(to: NSHomeDirectory() + "/Library/Application Support/Blobby/axdump.txt")
             case "timeup":
                 bar.ui.tab = .today
                 bar.ui.previewTimeUp = true
