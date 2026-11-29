@@ -42,6 +42,7 @@ extension Color {
 @MainActor
 final class BlobModel: ObservableObject {
     @Published var accessory: String?
+    @Published var visible = false   // wobble animation only runs while the blob is on screen
     @Published var mood: Mood = .calm
     @Published var bubble: String?
     @Published var walking = false
@@ -191,7 +192,7 @@ struct BlobView: View {
                     .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
             }
             ZStack(alignment: .top) {
-                TimelineView(.animation) { tl in
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !model.visible)) { tl in
                     let t = tl.date.timeIntervalSinceReferenceDate
                     let speed: Double = model.walking ? 13 : (model.mood == .tapping ? 9 : 3)
                     let amp: Double = model.walking ? 0.09 : (model.mood == .tapping ? 0.07 : 0.04)
@@ -342,6 +343,7 @@ final class BlobController {
     private var topCenter: NSPoint { let v = screen.visibleFrame; return NSPoint(x: v.midX - size.width / 2, y: v.maxY - size.height - 60) }
 
     private func ensureVisible() {
+        model.visible = true
         if !panel.isVisible {
             panel.setFrameOrigin(NSPoint(x: home.x, y: home.y - 100))
             panel.orderFrontRegardless()
@@ -386,7 +388,7 @@ final class BlobController {
         goHome()
     }
 
-    func hide() { gen += 1; mode = .hidden; panel.orderOut(nil) }
+    func hide() { gen += 1; mode = .hidden; model.visible = false; panel.orderOut(nil) }
 
     func goHome() {
         guard mode != .hidden else { return }

@@ -72,6 +72,18 @@ enum Keywords {
         return out.filter { seen.insert($0).inserted }
     }
 
+    /// The spellings of a course code that all mean the same thing: "bio 2100" → bio 2100, bio2100, bio-2100, 2100.
+    static func variants(_ k: String) -> [String] {
+        let parts = k.split(separator: " ")
+        guard parts.count == 2, parts[0].allSatisfy(\.isLetter), parts[1].allSatisfy(\.isNumber) else { return [k] }
+        return [k, "\(parts[0])\(parts[1])", "\(parts[0])-\(parts[1])", String(parts[1])]
+    }
+    /// What the bar shows: one chip per course instead of all its spellings.
+    static func display(_ keywords: [String]) -> [String] {
+        let hidden = Set(keywords.flatMap { variants($0).dropFirst() })
+        return keywords.filter { !hidden.contains($0) }
+    }
+
     /// Whole-word match so "cis" doesn't fire on "decision".
     static func firstMatch(in haystack: String, _ keywords: [String]) -> String? {
         for k in keywords {
@@ -123,11 +135,16 @@ enum Rules {
     }
 
     static let limitedWeb = ["open.spotify.com", "music.apple.com", "soundcloud.com", "music.youtube.com"]
+    /// Always fine, whatever you're locked in on.
     static let workTools = [
-        "docs.google.com", "drive.google.com", "notion.so", "github.com", "gitlab.com", "stackoverflow.com",
-        "stackexchange.com", "overleaf.com", "localhost", "127.0.0.1", "postgresql.org", "w3schools.com",
-        "geeksforgeeks.org", "developer.mozilla.org", "wolframalpha.com", "desmos.com", "colab.research.google.com",
+        "docs.google.com", "drive.google.com", "notion.so", "overleaf.com", "wolframalpha.com", "desmos.com",
         "quizlet.com", "meet.google.com", "zoom.us", "teams.microsoft.com", "webex.com"
+    ]
+    /// Fine for coding / project / interview-prep sessions; for exam or class sessions you get asked.
+    static let codingSites = [
+        "github.com", "gitlab.com", "stackoverflow.com", "stackexchange.com", "localhost", "127.0.0.1",
+        "postgresql.org", "w3schools.com", "geeksforgeeks.org", "developer.mozilla.org", "colab.research.google.com",
+        "leetcode.com", "neetcode.io"
     ]
     static let email = ["mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com", "mail.yahoo.com", "icloud.com"]
     static let video = ["youtube.com", "youtu.be"]
@@ -141,6 +158,17 @@ enum Rules {
     static let blockApps: Set<String> = ["com.hnc.Discord", "com.apple.TV", "com.valvesoftware.steam", "com.apple.Photos", "com.apple.FaceTime"]
     /// Call apps: left alone while you're on a call (mic in use).
     static let callApps: Set<String> = ["com.apple.FaceTime"]
+    /// Plain study/work apps that never get questioned.
+    static let studyApps: Set<String> = [
+        "com.apple.finder", "com.apple.Preview", "com.apple.Notes", "com.apple.TextEdit", "com.apple.iCal",
+        "com.apple.reminders", "com.apple.iBooksX", "com.apple.calculator", "com.apple.Dictionary", "com.apple.ActivityMonitor",
+        "com.microsoft.Word", "com.microsoft.Excel", "com.microsoft.Powerpoint", "com.microsoft.onenote.mac",
+        "md.obsidian", "notion.id", "us.zoom.xos", "com.microsoft.teams2", "com.cisco.webexmeetingsapp", "Cisco-Systems.Spark",
+        "com.adobe.Reader", "net.sourceforge.skim-app.skim", "com.respondus.LockDownBrowser"
+    ]
+    /// Class sites that are fine during exam/class/homework sessions.
+    static let schoolSites = ["edstem.org", "gradescope.com", "piazza.com", "brightspace.com", "blackboard.com",
+                              "moodle.org", "kami.app", "notability.com", "goodnotes.com", "wolframalpha.com"]
     /// AI chat apps: like ChatGPT/Claude in the browser, you get asked; tap the blob if it's for your task.
     static let aiApps: Set<String> = ["com.anthropic.claudefordesktop", "com.openai.chat", "com.google.GeminiMacOS", "ai.perplexity.mac"]
     static let conditionalApps: Set<String> = [
@@ -152,6 +180,17 @@ enum Rules {
         "com.apple.notificationcenterui", "com.apple.Spotlight", "com.apple.SecurityAgent",
         "com.apple.UserNotificationCenter", "com.apple.ScreenSaver.Engine", "com.apple.systempreferences"
     ]
+
+    /// True if the page names a course code and none of them is the one in your session goal.
+    static func otherCourse(_ haystack: String, _ s: Session) -> Bool {
+        let mine = Set(Keywords.extract(s.goal).filter { $0.contains(" ") })   // "bio 2100"
+        guard !mine.isEmpty else { return false }                              // no course in the goal → any class is fine
+        let re = try! NSRegularExpression(pattern: #"\b([a-z]{2,5})[ _-]?(\d{3,4})\b"#)
+        let ns = haystack as NSString
+        let found = re.matches(in: haystack, range: NSRange(location: 0, length: ns.length))
+            .map { ns.substring(with: $0.range(at: 1)) + " " + ns.substring(with: $0.range(at: 2)) }
+        return !found.isEmpty && mine.isDisjoint(with: found)
+    }
 
     static func matches(_ host: String, _ list: [String]) -> Bool {
         list.contains { host == $0 || host.hasSuffix("." + $0) }
@@ -174,7 +213,9 @@ enum Rules {
             if conditionalApps.contains(c.bundleID) {
                 return keywordHit ? .allowed : .warn(grace: 12, line: "📭 is this about \(goal)? tap me if yes")
             }
-            return .allowed
+            if studyApps.contains(c.bundleID) || c.bundleID.hasPrefix("com.apple.iWork.") { return .allowed }
+            // anything else (an IDE, a notes app you don't usually study in…) gets asked about
+            return keywordHit ? .allowed : .warn(grace: 20, line: "is \(c.appName) for \(goal)? tap me if yes")
         }
 
         guard let url = c.url, !url.isEmpty, let host = c.host,
@@ -197,6 +238,19 @@ enum Rules {
         if keywordHit { return .allowed }
         if matches(host, limitedWeb) { return .limited(key: "music") }
         if matches(host, workTools) { return .allowed }
+        if matches(host, codingSites) {
+            let k = GoalMatch.kinds(s.goal)
+            let codingSession = !k.isDisjoint(with: [.build, .career, .learning]) && !k.contains(.school)
+            if codingSession || isCareerGoal(s.goal) { return .allowed }
+            return .warn(grace: 20, line: "is \(host) for \(goal)? tap me if yes")
+        }
+        // exam / class / homework sessions: class sites are fine without having to mention the course
+        // …unless the page is clearly for a *different* course than the one you're locked in on
+        if GoalMatch.kinds(s.goal).contains(.school)
+            && (matches(host, schoolSites) || host.contains("canvas") || host.hasSuffix("instructure.com"))
+            && !otherCourse(c.haystack, s) {
+            return .allowed
+        }
         if host.contains("canvas") || host.hasSuffix("instructure.com") {
             if ["", "/", "/calendar"].contains(c.path) { return .allowed }
             return .warn(grace: 15, line: "different class? tap me if it's for \(goal)")
@@ -270,7 +324,9 @@ enum SelfTest {
             ("spotify web", web("https://open.spotify.com/", "Spotify"), "limited"),
             ("new tab", web("chrome://newtab/", "New Tab"), "allowed"),
             ("spotify app", app("com.spotify.client"), "limited"),
-            ("vscode", app("com.microsoft.VSCode"), "allowed"),
+            ("vscode (asked)", app("com.microsoft.VSCode"), "warn"),
+            ("preview", app("com.apple.Preview"), "allowed"),
+            ("unknown app (asked)", app("com.example.someapp"), "warn"),
             ("discord", app("com.hnc.Discord"), "block"),
             ("mail app", app("com.apple.mail"), "warn"),
             ("decision ≠ cis", web("https://example.com/decision", "decision trees"), "warn"),
@@ -335,6 +391,11 @@ enum SelfTest {
                        "drink more water / health", "an hour of self-learning a day"].map { Goal(text: $0) }
         let examPicks = Set((0..<200).compactMap { _ in GoalMatch.pick(myGoals, for: "bio 2100 exam prep")?.text })
         check("exam session never reminds about health", !examPicks.isEmpty && !examPicks.contains("drink more water / health"))
+        check("exam session never brings up self-learning", !examPicks.contains("an hour of self-learning a day")
+              && examPicks.isSubset(of: ["finish the semester strong", "land an internship or job i'm excited about"]))
+        let prepPicks = Set((0..<200).compactMap { _ in GoalMatch.pick(myGoals, for: "behavioral interview prep")?.text })
+        check("interview prep → job or self-learning goals only", !prepPicks.isEmpty
+              && prepPicks.isSubset(of: ["land an internship or job i'm excited about", "an hour of self-learning a day"]))
         check("health session picks the health goal", GoalMatch.pick(myGoals, for: "gym and drinking water")?.text == "drink more water / health")
         check("self-learning session picks the self-learning goal", GoalMatch.pick(myGoals, for: "self-learning: ai/ml videos")?.text == "an hour of self-learning a day")
         check("interview prep favors the job goal", GoalMatch.pick(myGoals, for: "internship interview prep")?.text == "land an internship or job i'm excited about")
@@ -387,6 +448,29 @@ enum SelfTest {
         check("discord web: closes even if the page mentions your task",
               Rules.classify(web("https://discord.com/channels/1/2", "BIO 2100 study server"), session: s).kind == "block"
               && Rules.closeInBackground(web("https://discord.com/channels/1/2", "general"), session: s, pipShowing: false))
+        let exam = Session(goal: "bio 2100 exam prep", keywords: Keywords.extract("bio 2100 exam prep"), start: Date())
+        let interview = Session(goal: "interview prep", keywords: Keywords.extract("interview prep"), start: Date())
+        check("school session: ed / gradescope / any canvas course allowed",
+              Rules.classify(web("https://edstem.org/us/courses/1/discussion", "Ed Discussion"), session: exam).kind == "allowed"
+              && Rules.classify(web("https://www.gradescope.com/courses/1", "Gradescope"), session: exam).kind == "allowed"
+              && Rules.classify(web("https://canvas.example.edu/courses/9/files", "Files"), session: exam).kind == "allowed")
+        check("non-school session: ed still asks", Rules.classify(web("https://edstem.org/us/courses/1", "Ed"), session: interview).kind == "warn")
+        check("github: asks during exam prep, fine for a coding session",
+              Rules.classify(web("https://github.com/someone/repo", "repo"), session: exam).kind == "warn"
+              && Rules.classify(web("https://github.com/someone/repo", "repo"),
+                                session: Session(goal: "build my app", keywords: Keywords.extract("build my app"), start: Date())).kind == "allowed")
+        check("keyword chips: one per course", Keywords.display(["bio 2100", "bio2100", "bio-2100", "2100", "reading"]) == ["bio 2100", "reading"])
+        let titles = ["bio 1100": Topics.cleanTitle("BIO 1100-401 2030 Cell Biology And Genetics")]
+        check("course title: cleaned + cross-listed lookup", titles["bio 1100"] == "cell biology and genetics"
+              && Topics.title(for: "bio 2100", in: titles) == "cell biology and genetics")
+        let ctxWords = Topics.contextWords(goal: "bio 2100 exam prep", titles: titles)
+        check("context words include title + subject words", ctxWords.contains("genetics") && ctxWords.contains("enzyme"))
+        let kw = Keywords.extract("bio 2100 exam prep")
+        check("chat: on-task text", Topics.read("Explain how the Krebs cycle makes ATP in the cell", keywords: kw, context: ctxWords) == .onTask)
+        check("chat: off-topic text", Topics.read("best restaurants in nyc for a birthday dinner", keywords: kw, context: ctxWords) == .offTopic("restaurants"))
+        check("chat: unclear text", Topics.read("hey can you help me with something", keywords: kw, context: ctxWords) == .unclear)
+        let dbWords = Topics.contextWords(goal: "databases exam", titles: [:])
+        check("chat: db question on-task", Topics.read("difference between a B+ tree and hash index for range queries", keywords: Keywords.extract("databases exam"), context: dbWords) == .onTask)
         check("canvas url normalize", Feeds.normalize("canvas.example.edu/courses/1") == "https://canvas.example.edu")
 
         print(fails == 0 ? "all passed" : "\(fails) failed")

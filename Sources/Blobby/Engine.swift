@@ -10,6 +10,10 @@ final class Engine {
     var nextUp: (() -> String?)?
     var onNudgeTap: (() -> Void)?
     var onMorning: (() -> Void)?
+    var courseTitles: (() -> [String: String])?
+    private var chatRead: (id: String, at: Date, result: Topics.ChatRead)?
+    private var chatReading = false
+    private var offTopicSince: Date?
     var canvasDueTomorrow: (() -> [String])?   // Canvas assignments due by end of tomorrow
 
     // not-locked-in watcher: long stretches on feeds/TV get a gentle "wanna lock in?"
@@ -25,6 +29,7 @@ final class Engine {
     private var since = Date()         // when you got there
     private var peekedID: String?      // already warned about this one
     private var pendingApproval: String?
+    private var visitApproved: String?   // you tapped "it's for my task" on this site/app: good until you leave it
     private var switches: [Date] = []
     private var lastThrash = Date.distantPast
     private var offenses: [Date] = []
@@ -39,7 +44,6 @@ final class Engine {
     private var sideTick = 0
     private var sideBusy = false
     private var lastCheer = Date()
-    private var saidHalfway = false
 
     static let cheerEvery: TimeInterval = 20 * 60
     static let cheers = [
@@ -66,8 +70,11 @@ final class Engine {
         }
         if let s = store.state.session {
             if s.keywords.isEmpty { store.state.session?.keywords = Keywords.extract(s.goal) }
-            blob.showHome()
-            FocusSync.turnOn()
+            if s.contextWords == nil { store.state.session?.contextWords = Topics.contextWords(goal: s.goal, titles: courseTitles?() ?? [:]) }
+            if !s.isPaused {
+                blob.showHome()
+                FocusSync.turnOn()
+            }
         }
     }
 
@@ -75,6 +82,7 @@ final class Engine {
 
     func startSession(goal: String, end: Date?) {
         store.startSession(goal: goal, end: end)
+        store.state.session?.contextWords = Topics.contextWords(goal: goal, titles: courseTitles?() ?? [:])
         resetTracking()
         FocusSync.turnOn()   // phone goes quiet too (if the Shortcuts are set up)
         blob.showHome()
@@ -88,19 +96,78 @@ final class Engine {
     func endSession() {
         flushAway()
         var unlocked: String?
+        // early = timer still had time left (or no timer and under 25 min)
+        var early = false
         if let s = store.state.session {
-            let focused = Date().timeIntervalSince(s.start) - s.stats.awaySeconds
-            unlocked = store.recordFocus(focused)
+            let now = s.pausedAt ?? Date()
+            early = s.end.map { now < $0 } ?? (s.focusedSeconds() < 25 * 60)
+            unlocked = store.recordFocus(s.focusedSeconds())
         }
         blob.model.accessory = store.accessory
         store.endSession()
         FocusSync.turnOff()
         resetTracking()
-        if let a = unlocked {
+        if early {
+            blob.cheer("ended early… next time go the full timer 💪", hold: 4) { [weak self] in self?.blob.hide() }
+            blob.model.mood = .calm
+        } else if let a = unlocked {
             blob.cheer("new look unlocked \(a) \(Growth.hoursText(store.progress.hours)) locked in!", hold: 5) { [weak self] in self?.blob.hide() }
         } else {
             blob.cheer(nextUp?().map { "nice work 💗 next up: \(Rules.short($0))?" } ?? "nice work 💗", hold: 4.5) { [weak self] in self?.blob.hide() }
         }
+    }
+
+    // FaceTime call → pause the timer; call over → resume (only if Blobby did the pausing)
+    private var callSeconds = 0
+    private var noCallSeconds = 0
+    /// "halfway there" right when the timer hits half (pauses don't count), checked every second.
+    private func halfwayCheck(_ s: Session) {
+        guard s.saidHalfway != true, let end = s.end, !acting, !blob.isPeeking else { return }
+        let planned = end.timeIntervalSince(s.start) - (s.pausedTotal ?? 0)   // the time you set
+        let left = end.timeIntervalSinceNow
+        guard planned >= 20 * 60, left <= planned / 2 else { return }
+        store.state.session?.saidHalfway = true
+        // only say it near the actual halfway mark (not late, e.g. right after Blobby restarts)
+        guard left > planned / 2 - 120 else { return }
+        lastCheer = Date()
+        blob.say(.happy, "halfway there!! 🎉", for: 4)
+    }
+
+    private func faceTimeCallCheck(_ s: Session) {
+        let faceTimeOpen = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.FaceTime").isEmpty
+        let onCall = faceTimeOpen && CallDetect.micInUse()
+        if onCall { callSeconds += 1; noCallSeconds = 0 } else { noCallSeconds += 1; callSeconds = 0 }
+        if !s.isPaused && callSeconds >= 3 {
+            store.pause()
+            store.state.session?.autoPaused = true
+            FocusSync.turnOff()
+            resetTracking()
+            blob.say(.calm, "on a call 📞 paused your timer", for: 3)
+        } else if s.isPaused && s.autoPaused == true && noCallSeconds >= 5 {
+            store.resume()
+            FocusSync.turnOn()
+            resetTracking()
+            blob.showHome()
+            blob.say(.happy, "call's over, timer's back on 💪", for: 3)
+        }
+    }
+
+    func pause() {
+        store.pause()
+        FocusSync.turnOff()
+        resetTracking()
+        blob.say(.calm, "paused ⏸ take a breather", for: 2.5)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { [weak self] in
+            if self?.store.state.session?.isPaused == true { self?.blob.hide() }
+        }
+    }
+
+    func resume() {
+        store.resume()
+        FocusSync.turnOn()
+        resetTracking()
+        blob.showHome()
+        blob.say(.happy, "back to it 💪", for: 2.5)
     }
 
     func extend(minutes: Int) {
@@ -113,7 +180,7 @@ final class Engine {
         hostID = ""; peekedID = nil; pendingApproval = nil
         switches = []; offenses = []; usage = [:]
         idleOut = false; awayPending = 0
-        lastCheer = Date(); saidHalfway = false
+        lastCheer = Date()
     }
 
     private func flushAway() {
@@ -138,6 +205,9 @@ final class Engine {
         announceScheduled()
         eveningCheck()
         guard let s = store.state.session else { watchWhileNotLockedIn(); return }
+        faceTimeCallCheck(s)
+        guard let s = store.state.session, !s.isPaused else { return }   // paused: nothing gets blocked, timer is frozen
+        halfwayCheck(s)
 
         // Time's up always wins, even mid-grab or while a tab read is slow.
         if s.isTimeUp, !s.timeUpAsked {
@@ -205,6 +275,8 @@ final class Engine {
 
         if id != hostID {
             hostID = id; since = now; peekedID = nil; pendingApproval = nil
+            visitApproved = nil   // came back later → ask again (could be for something else this time)
+            offTopicSince = nil
             if ctx.bundleID != Bundle.main.bundleIdentifier { switches.append(now) }
             if blob.isPeeking { blob.goHome() }   // you left on your own 💗
         }
@@ -225,6 +297,8 @@ final class Engine {
             return
         }
         if Self.debug { NSLog("blobby eval \(ctx.bundleID) host=\(ctx.host ?? "-") verdict=\(Rules.classify(ctx, session: s).kind) t=\(Int(t))") }
+        if visitApproved == id { return }   // okayed for this visit
+        if handleChat(ctx, s, id: id, pid: pid, now: now) { return }
         switch Rules.classify(ctx, session: s) {
         case .allowed:
             if peekedID == id { peekedID = nil; pendingApproval = nil; blob.goHome() }
@@ -333,6 +407,53 @@ final class Engine {
         })
     }
 
+    /// AI chat tabs: read what the chat is about (every ~20s, chat tabs only) and decide with plain word matching.
+    /// Returns true if it handled this tick; false = unclear, fall back to the normal "tap me if yes" question.
+    private func handleChat(_ ctx: Ctx, _ s: Session, id: String, pid: pid_t, now: Date) -> Bool {
+        guard ctx.isBrowser, let host = ctx.host, Rules.matches(host, Topics.chatSites) else { return false }
+        let context = s.contextWords ?? []
+        let fromTitle = Topics.read(ctx.title ?? "", keywords: s.keywords, context: context)
+        // refresh the page read at most every 20 seconds
+        if !chatReading, chatRead?.id != id || now.timeIntervalSince(chatRead!.at) > 20 {
+            chatReading = true
+            bridge.pageText(ctx.bundleID) { [weak self] text, blocked in
+                guard let self else { return }
+                self.chatReading = false
+                if let text {
+                    self.chatRead = (id, Date(), Topics.read(text, keywords: s.keywords, context: context))
+                    if self.store.chatHint != nil { self.store.chatHint = nil }
+                } else {
+                    self.chatRead = (id, Date(), fromTitle)
+                    let app = ctx.bundleID == BrowserBridge.safari ? "Safari → Develop" : "Chrome → View → Developer"
+                    let hint = "To let Blobby read chats, turn on \(app) → Allow JavaScript from Apple Events."
+                    if blocked, self.store.chatHint != hint { self.store.chatHint = hint }
+                }
+            }
+        }
+        let result = fromTitle == .onTask ? .onTask : (chatRead?.id == id ? chatRead!.result : fromTitle)
+        switch result {
+        case .onTask:
+            offTopicSince = nil
+            if peekedID == id { peekedID = nil; pendingApproval = nil; blob.goHome() }
+            return true
+        case .offTopic(let word):
+            // warn first; close only if you're still on it 20s later (tap the blob to keep it)
+            if offTopicSince == nil {
+                offTopicSince = now
+                peekedID = id
+                pendingApproval = host
+                blob.peek(.curious, "that chat's about \(word), not \(Rules.short(s.goal)) 👀 tap me if it is", clickable: true)
+            } else if now.timeIntervalSince(offTopicSince!) >= 20 {
+                offTopicSince = nil
+                act(ctx, pid: pid, hideApp: false, after: nil)
+            }
+            return true
+        case .unclear:
+            offTopicSince = nil
+            return false
+        }
+    }
+
     /// Blob walks over and closes the tab (or hides the app).
     private func act(_ ctx: Ctx, pid: pid_t, hideApp: Bool, after line: String?) {
         acting = true
@@ -382,14 +503,6 @@ final class Engine {
 
     /// On track and the blob is just chilling → occasionally say something nice.
     private func maybeCheer(_ s: Session, now: Date) {
-        if !saidHalfway, let end = s.end {
-            let total = end.timeIntervalSince(s.start)
-            if total >= 20 * 60, now.timeIntervalSince(s.start) >= total / 2 {
-                saidHalfway = true; lastCheer = now
-                blob.say(.happy, "halfway there!! 🎉", for: 4)
-                return
-            }
-        }
         if now.timeIntervalSince(lastCheer) >= Self.cheerEvery {
             lastCheer = now
             // every so often, a goal instead of a generic cheer
@@ -546,13 +659,11 @@ final class Engine {
             onNudgeTap?()
             return
         }
-        if let host = pendingApproval, blob.isPeeking {
-            if store.state.session?.approvedHosts.contains(host) == false {
-                store.state.session?.approvedHosts.append(host)
-            }
+        if pendingApproval != nil, blob.isPeeking {
+            visitApproved = hostID   // just this visit
             pendingApproval = nil
             peekedID = nil
-            blob.say(.happy, "ok ok, trusting you 🫡", for: 2)
+            blob.say(.happy, "ok, this time 🫡", for: 2)
         } else if store.state.session?.isTimeUp == true {
             onTimeUp?()
             blob.goHome()

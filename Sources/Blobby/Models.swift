@@ -56,30 +56,61 @@ struct Goal: Codable, Identifiable, Equatable {
 /// Picks which goal the blob brings up, so it fits what you're locked in on
 /// (studying → career/school goals, never a health goal).
 enum GoalMatch {
+    enum Kind { case health, school, career, build, money, learning }
+
     static let personal = ["skin", "skincare", "hair", "health", "water", "gym", "workout", "sleep", "diet",
                            "eat", "food", "fitness", "run", "running", "self-care", "selfcare", "meditate", "body", "weight"]
-    static let ambition = ["internship", "job", "career", "full-time", "semester", "school", "grade", "gpa", "exam",
-                           "class", "learn", "learning", "self-learning", "skill", "skills", "ship", "app", "apps",
-                           "product", "products", "startup", "side-hustle", "hustle", "profit", "money", "markets",
-                           "investing", "finance", "quant", "trading", "interview", "resume", "degree", "coding",
-                           "build", "research", "offer", "company", "business"]
+    static let kindWords: [(Kind, [String])] = [
+        (.health, personal),
+        (.school, ["semester", "school", "grade", "grades", "gpa", "class", "classes", "exam", "exams", "course", "courses",
+                   "midterm", "midterms", "final", "finals", "homework", "hw", "pset", "lecture", "quiz", "degree", "graduate"]),
+        (.career, ["internship", "internships", "job", "jobs", "career", "full-time", "interview", "interviews", "resume",
+                   "offer", "offers", "recruit", "recruiting", "company", "networking", "leetcode", "behavioral", "oa"]),
+        (.build, ["ship", "app", "apps", "product", "products", "startup", "side-hustle", "hustle", "profit", "business",
+                  "build", "building", "launch", "users", "project", "projects"]),
+        (.money, ["markets", "market", "investing", "invest", "finance", "trading", "quant", "stocks", "money", "savings"]),
+        (.learning, ["self-learning", "learn", "learning", "skill", "skills", "reading", "read", "book", "books",
+                     "videos", "system", "ai", "ml", "self-study"]),
+    ]
+    /// Which goal kinds fit a session of each kind. (Exams → school/career, never self-learning.)
+    static let fits: [Kind: Set<Kind>] = [
+        .health: [.health],
+        .school: [.school, .career],
+        .career: [.career, .learning],
+        .build: [.build, .learning, .career],
+        .money: [.money, .learning],
+        .learning: [.learning, .career],
+    ]
 
     private static func words(_ s: String) -> Set<String> {
         Set(s.lowercased().components(separatedBy: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-")).inverted)
-            .filter { $0.count >= 3 })
+            .filter { $0.count >= 2 })
     }
-    private static func hits(_ w: Set<String>, _ list: [String]) -> Bool { !w.isDisjoint(with: list) }
+    static func kinds(_ text: String) -> Set<Kind> {
+        let w = words(text)
+        var k = Set(kindWords.filter { !w.isDisjoint(with: $0.1) }.map(\.0))
+        // a course code ("bio 2100", "math101") means schoolwork
+        if text.lowercased().range(of: #"\b[a-z]{2,5}\s*-?\s*\d{3,4}\b"#, options: .regularExpression) != nil { k.insert(.school) }
+        return k
+    }
 
     /// nil = no goal fits this session (the blob just says its normal line).
     static func pick(_ goals: [Goal], for session: String?) -> Goal? {
-        let sw = words(session ?? "")
-        let healthSession = hits(sw, personal)
+        let text = session ?? ""
+        let sk = kinds(text)
+        // what kinds of goals are fair game for this session
+        let allowed: Set<Kind>
+        if sk.contains(.health) { allowed = [.health] }
+        else if sk.isEmpty { allowed = [.school, .career, .build, .money, .learning] }
+        else if sk.contains(.school) { allowed = fits[.school]! }       // schoolwork wins over everything else
+        else { allowed = sk.reduce(into: Set<Kind>()) { $0.formUnion(fits[$1] ?? []) } }
+        let sw = words(text)
         let scored: [(Goal, Int)] = goals.compactMap { g in
-            let gw = words(g.text + " " + g.why)
-            let isPersonal = hits(gw, personal) && !hits(gw, ambition)
-            if isPersonal != healthSession { return nil }        // health goals only for health sessions, and vice versa
-            var score = 1 + 3 * sw.intersection(gw).count        // shared words matter most
-            if !healthSession && hits(gw, ambition) { score += 1 }
+            let gk = kinds(g.text + " " + g.why)
+            guard !gk.isDisjoint(with: allowed) else { return nil }
+            if gk == [.health] && !allowed.contains(.health) { return nil }
+            var score = 1 + 3 * sw.intersection(words(g.text + " " + g.why)).count
+            if !gk.isDisjoint(with: sk) { score += 2 }    // same kind as the session
             return (g, score)
         }
         guard let best = scored.map(\.1).max() else { return nil }
@@ -144,8 +175,18 @@ struct Session: Codable {
     var end: Date?
     var stats = SessionStats()
     var timeUpAsked = false
+    var pausedAt: Date?          // set while paused
+    var pausedTotal: Double?     // seconds spent paused (doesn't count as locked in)
+    var autoPaused: Bool?        // paused by Blobby for a FaceTime call → it resumes by itself after
+    var contextWords: [String]?  // subject words for reading chats ("sql", "index"…), set when you lock in
+    var saidHalfway: Bool?       // "halfway there" already shown (saved, so a restart doesn't repeat it)
 
-    var isTimeUp: Bool { end.map { Date() >= $0 } ?? false }
+    var isPaused: Bool { pausedAt != nil }
+    var isTimeUp: Bool { !isPaused && (end.map { Date() >= $0 } ?? false) }
+    /// Time actually locked in so far (minus pauses).
+    func focusedSeconds(now: Date = Date()) -> Double {
+        (pausedAt ?? now).timeIntervalSince(start) - (pausedTotal ?? 0) - stats.awaySeconds
+    }
 }
 
 struct Recap: Codable {
@@ -178,6 +219,7 @@ struct SavedState: Codable {
 final class Store: ObservableObject {
     @Published var state: SavedState { didSet { scheduleSave() } }
     @Published var automationHint: String?
+    @Published var chatHint: String?   // how to let Blobby read chats, shown once if the browser blocks it
     @Published var focusShortcutsMissing = false
 
     private var saveWork: DispatchWorkItem?
@@ -391,6 +433,21 @@ final class Store: ObservableObject {
         state.later.removeAll()
     }
 
+    func pause() {
+        guard state.session?.isPaused == false else { return }
+        state.session?.pausedAt = Date()
+    }
+    /// Resume: the timer picks up where it left off (end time moves later by however long you paused).
+    func resume() {
+        guard var s = state.session, let p = s.pausedAt else { return }
+        let gap = Date().timeIntervalSince(p)
+        s.pausedTotal = (s.pausedTotal ?? 0) + gap
+        s.end = s.end?.addingTimeInterval(gap)
+        s.pausedAt = nil
+        s.autoPaused = nil
+        state.session = s
+    }
+
     func extend(minutes: Int) {
         guard var s = state.session else { return }
         let base = max(Date(), s.end ?? Date())
@@ -404,7 +461,11 @@ final class Store: ObservableObject {
         guard !k.isEmpty, state.session?.keywords.contains(k) == false else { return }
         state.session?.keywords.append(k)
     }
-    func removeKeyword(_ k: String) { state.session?.keywords.removeAll { $0 == k } }
+    /// Removing "bio 2100" also removes its other spellings.
+    func removeKeyword(_ k: String) {
+        let gone = Set(Keywords.variants(k))
+        state.session?.keywords.removeAll { gone.contains($0) }
+    }
 
     func endSession() {
         state.session = nil

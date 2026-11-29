@@ -18,11 +18,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bar = BarController(store: store, feeds: feeds, actions: BarActions(
             start: { [weak self] goal, end in self?.engine.startSession(goal: goal, end: end) },
             end: { [weak self] in self?.engine.endSession() },
-            extend: { [weak self] m in self?.engine.extend(minutes: m) }
+            extend: { [weak self] m in self?.engine.extend(minutes: m) },
+            pause: { [weak self] in self?.engine.pause() },
+            resume: { [weak self] in self?.engine.resume() }
         ))
         engine.onTimeUp = { [weak self] in self?.bar.expand() }
         engine.onNudgeTap = { [weak self] in self?.bar.ui.tab = .today; self?.bar.expand() }
         engine.onMorning = { [weak self] in self?.bar.startMorning() }
+        engine.courseTitles = { [weak self] in self?.feeds.courseTitles ?? [:] }
         engine.canvasDueTomorrow = { [weak self] in
             guard let self else { return [] }
             let cal = Calendar.current
@@ -98,6 +101,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "night": nightNow()
             case "lockin": lockIn()
             case "preview": engine.previewLooks()
+            case "timeup":
+                bar.ui.tab = .today
+                bar.ui.previewTimeUp = true
+                bar.expand()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.bar.ui.previewTimeUp = false }
             default: break
             }
         }
@@ -109,6 +117,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // re-check in case you just made the Shortcuts
         FocusSync.checkInstalled { [weak self] ok in self?.store.focusShortcutsMissing = !ok }
     }
+}
+
+if CommandLine.arguments.contains("--bench") {
+    // how long one chat check takes: word matching over 3000 characters of chat text
+    let text = String(repeating: "can you explain how the cell membrane works and why it matters for transport ", count: 40).prefix(3000)
+    let kw = Keywords.extract("bio 2100 exam prep"), ctx = Topics.contextWords(goal: "bio 2100 exam prep", titles: [:])
+    let t = Date()
+    for _ in 0..<1000 { _ = Topics.read(String(text), keywords: kw, context: ctx) }
+    print(String(format: "one chat check: %.3f ms (1000 runs: %.2f s)", Date().timeIntervalSince(t), Date().timeIntervalSince(t)))
+    exit(0)
 }
 
 if CommandLine.arguments.contains("--selftest") {

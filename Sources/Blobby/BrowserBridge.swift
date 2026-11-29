@@ -65,6 +65,23 @@ final class BrowserBridge {
 
     struct TabRef { var window: Int; var tab: Int; var url: String; var title: String }
 
+    /// The last ~3000 characters of the front tab's visible text (the latest chat messages).
+    /// Needs "Allow JavaScript from Apple Events" turned on in the browser; `blocked` = it's off.
+    func pageText(_ id: String, done: @escaping (_ text: String?, _ blocked: Bool) -> Void) {
+        let js = "(document.body && document.body.innerText || '').slice(-3000)"
+        let src = id == Self.safari
+            ? "tell application \"Safari\" to do JavaScript \"\(js)\" in current tab of front window"
+            : "tell application \"Google Chrome\" to execute active tab of front window javascript \"\(js)\""
+        queue.async {
+            var err: NSDictionary?
+            let out = NSAppleScript(source: src)?.executeAndReturnError(&err)
+            let msg = (err?[NSAppleScript.errorMessage] as? String ?? "").lowercased()
+            let blocked = err != nil && (msg.contains("javascript") || msg.contains("apple events"))
+            let text = err == nil ? out?.stringValue : nil
+            DispatchQueue.main.async { done(text, blocked) }
+        }
+    }
+
     /// Every tab in every window, but only if that browser is already running (never launches it).
     func allTabs(_ id: String, done: @escaping ([TabRef]) -> Void) {
         guard NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty == false else { done([]); return }

@@ -35,7 +35,7 @@ The first time you lock in and switch to Chrome or Safari, macOS asks whether Bl
 
 ## The blob grows
 
-Time locked in adds up. The blob earns a bow at 3 hours, a flower at 10, a graduation cap at 25 and a crown at 50. Any day with at least 25 minutes locked in counts toward your streak, which shows next to the title in the bar.
+Time locked in adds up. The blob earns a bow at 3 hours, a flower at 10, a graduation cap at 25 and a crown at 50. Any day with at least 25 minutes locked in counts toward your streak, which shows at the bottom of Today.
 
 ## Canvas and Ed suggestions
 

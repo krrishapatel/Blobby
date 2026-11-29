@@ -143,18 +143,20 @@ struct CanvasAPI {
     let base: URL
     let token: String
 
-    func fetch(now: Date = Date()) async throws -> (tasks: [Suggestion], news: [Suggestion]) {
+    func fetch(now: Date = Date()) async throws -> (tasks: [Suggestion], news: [Suggestion], titles: [String: String]) {
         let todo = try await HTTP.getJSON(HTTP.url(base, "api/v1/users/self/todo", [("per_page", "100")]), token: token)
         let courses = (try? await HTTP.getJSON(HTTP.url(base, "api/v1/courses", [("enrollment_state", "active"), ("per_page", "100")]), token: token)) as? [[String: Any]] ?? []
         let missing = (try? await HTTP.getJSON(HTTP.url(base, "api/v1/users/self/missing_submissions",
                                                          [("include[]", "course"), ("filter[]", "submittable"), ("per_page", "100")]), token: token)) ?? []
 
+        var titles: [String: String] = [:]
         var names: [Int: String] = [:]
         var real: [Int] = []
         for c in courses {
             guard let id = c["id"] as? Int else { continue }
             let name = c["name"] as? String ?? "", code = c["course_code"] as? String ?? ""
             names[id] = CourseName.short(name, code: code)
+            titles[CourseName.short(name, code: code).lowercased()] = Topics.cleanTitle(name)
             if CourseName.isRealCourse(name: name, code: code) { real.append(id) }
         }
 
@@ -170,7 +172,7 @@ struct CanvasAPI {
                 news = Self.parseAnnouncements(ann, names)
             }
         }
-        return (tasks, news)
+        return (tasks, news, titles)
     }
 
     static func parseTodo(_ any: Any, _ names: [Int: String], now: Date) -> [Suggestion] {
@@ -272,6 +274,8 @@ final class Feeds: ObservableObject {
 
     private var timer: Timer?
     private let defaults = UserDefaults.standard
+    /// "bio 1100" → "cell biology" (from Canvas; saved for offline)
+    var courseTitles: [String: String] = UserDefaults.standard.dictionary(forKey: "courseTitles") as? [String: String] ?? [:]
 
     var anyConnected: Bool { canvasConnected || edConnected }
 
@@ -377,6 +381,7 @@ final class Feeds: ObservableObject {
                 do {
                     let r = try await CanvasAPI(base: base, token: canvasToken).fetch()
                     t += r.tasks; n += r.news
+                    if !r.titles.isEmpty { courseTitles = r.titles; defaults.set(r.titles, forKey: "courseTitles") }
                 } catch FeedError.unauthorized {
                     badCanvas = true
                     errs.append("Canvas rejected that token, so Blobby removed it.")

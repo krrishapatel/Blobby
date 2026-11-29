@@ -7,6 +7,8 @@ struct BarActions {
     var start: (String, Date?) -> Void
     var end: () -> Void
     var extend: (Int) -> Void
+    var pause: () -> Void = {}
+    var resume: () -> Void = {}
 }
 
 @MainActor
@@ -23,6 +25,7 @@ final class BarUI: ObservableObject {
     @Published var tab: Tab = .today
     @Published var morningIndex: Int?   // morning check-in: which goal is showing (count = the final question)
     @Published var showUpcoming = false
+    @Published var previewTimeUp = false   // blobby://timeup: show the time's-up row without ending your timer
     @Published var focusRequest = 0   // bumped by ⌃⌥B to put the cursor in the main field
     @Published var editingTask: UUID?
     var editingFrame: CGRect = .zero    // where the item being edited is, in window coords
@@ -174,23 +177,18 @@ struct GoalsBarView: View {
 
     static func fractionLeft(_ s: Session, now: Date) -> CGFloat {
         guard let end = s.end else { return 1 }
-        let total = end.timeIntervalSince(s.start)
+        let total = end.timeIntervalSince(s.start) - (s.pausedTotal ?? 0)
         guard total > 0 else { return 0 }
-        return CGFloat(max(0, min(1, end.timeIntervalSince(now) / total)))
+        return CGFloat(max(0, min(1, end.timeIntervalSince(s.pausedAt ?? now) / total)))
     }
 
     // MARK: collapsed pill
     private var pill: some View {
         HStack(spacing: 10) {
             MiniBlob(accessory: store.accessory)
-            let streak = store.progress.currentStreak()
-            Text(store.state.session.map { "Locked in: \($0.goal)" } ?? "Not locked in")
+            Text(store.state.session.map { ($0.isPaused ? "Paused: " : "Locked in: ") + $0.goal } ?? "Not locked in")
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
                 .lineLimit(1)
-            if streak > 0 {
-                Text("🔥 \(streak)").font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
-                    .help("\(streak)-day streak (\(Int(Progress.streakMinutes)) min locked in counts a day)")
-            }
             Spacer(minLength: 8)
             if let s = store.state.session {
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
@@ -228,16 +226,22 @@ struct GoalsBarView: View {
             let t = Int(t), h = t / 3600, m = (t % 3600) / 60, sec = t % 60
             return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%02d:%02d", m, sec)
         }
+        let ref = s.pausedAt ?? now   // frozen while paused
         if let end = s.end {
-            let left = end.timeIntervalSince(now)
+            let left = end.timeIntervalSince(ref)
             return left <= 0 ? "time's up" : fmt(left)
         }
-        return "+" + fmt(now.timeIntervalSince(s.start))
+        return "+" + fmt(ref.timeIntervalSince(s.start) - (s.pausedTotal ?? 0))
     }
 
     // MARK: expanded card
     private var card: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let hint = store.chatHint {
+                Label(hint, systemImage: "text.bubble")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let hint = store.automationHint {
                 Label(hint, systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
@@ -256,6 +260,7 @@ struct GoalsBarView: View {
                     // re-render every second so "Time's up! Keep going?" shows the moment the timer hits zero
                     TimelineView(.periodic(from: .now, by: 1)) { _ in sessionSection(s) }
                 } else {
+                    if ui.previewTimeUp { timeUpRow }
                     startSection
                 }
                 Divider()
@@ -450,17 +455,37 @@ struct GoalsBarView: View {
         }
     }
 
-    /// "12h locked in · 🔥 3-day streak · next: 🎓 at 25h"
+    /// "today 25m · 12h total · (flame) 3-day streak"
+    private var timeUpRow: some View {
+        HStack {
+            Text("Time's up! Keep going?").font(.system(size: 14, weight: .semibold, design: .rounded))
+            Spacer()
+            Menu("Keep going") {
+                ForEach(Array(stride(from: 10, through: 120, by: 10)), id: \.self) { m in
+                    Button("+\(m) min") { actions.extend(m) }
+                }
+            }
+            .fixedSize()
+            Button("I'm done") { actions.end() }.buttonStyle(.borderedProminent).tint(Palette.stroke)
+        }
+    }
+
     private var progressFooter: some View {
         let p = store.progress
         let todayKey = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
         let todayHours = p.dayKey == todayKey ? p.daySeconds / 3600 : 0
-        var parts = ["today \(Growth.hoursText(todayHours))", "\(Growth.hoursText(p.hours)) total"]
         let streak = p.currentStreak()
-        if streak > 0 { parts.append("🔥 \(streak)-day streak") }
-        return Text(parts.joined(separator: " · "))
-            .font(.caption).foregroundStyle(.tertiary)
-            .padding(.top, 4)
+        return HStack(spacing: 4) {
+            Text("today \(Growth.hoursText(todayHours)) · \(Growth.hoursText(p.hours)) total")
+            if streak > 0 {
+                Text("·")
+                // a flame in the theme color (pink or lavender), same icon either way
+                Image(systemName: "flame.fill").foregroundStyle(Palette.stroke)
+                Text("\(streak)-day streak")
+            }
+        }
+        .font(.caption).foregroundStyle(.tertiary)
+        .padding(.top, 4)
     }
 
     private var startSection: some View {
@@ -493,7 +518,7 @@ struct GoalsBarView: View {
             if !kws.isEmpty {
                 HStack(alignment: .top, spacing: 6) {
                     Text("Allows tabs, emails and files mentioning").font(.caption).foregroundStyle(.secondary)
-                    FlowLayout { ForEach(kws, id: \.self) { Chip(text: $0) } }
+                    FlowLayout { ForEach(Keywords.display(kws), id: \.self) { Chip(text: $0) } }
                 }
             }
         }
@@ -517,20 +542,15 @@ struct GoalsBarView: View {
 
     private func sessionSection(_ s: Session) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if s.isTimeUp {
-                HStack {
-                    Text("Time's up! Keep going?").font(.system(size: 14, weight: .semibold, design: .rounded))
-                    Spacer()
-                    Button("+15 min") { actions.extend(15) }
-                    Button("+30 min") { actions.extend(30) }
-                    Button("I'm done") { actions.end() }.buttonStyle(.borderedProminent).tint(Palette.stroke)
-                }
-            }
-            Text("Allowed when the tab, email or file mentions").font(.caption).foregroundStyle(.secondary)
+            if s.isTimeUp || ui.previewTimeUp { timeUpRow }
+            // label, chips and "+ add word" all on one line (wraps only if there are lots of words)
             FlowLayout {
-                ForEach(s.keywords, id: \.self) { k in Chip(text: k, onRemove: { store.removeKeyword(k) }) }
+                Text("Allowed when the tab, email or file mentions").font(.caption).foregroundStyle(.secondary)
+                    .padding(.top, 3)
+                ForEach(Keywords.display(s.keywords), id: \.self) { k in Chip(text: k, onRemove: { store.removeKeyword(k) }) }
                 TextField("+ add word", text: $newKeyword)
                     .textFieldStyle(.plain).font(.caption).frame(width: 80)
+                    .padding(.top, 3)
                     .onSubmit { store.addKeyword(newKeyword); newKeyword = "" }
             }
             HStack {
@@ -542,10 +562,22 @@ struct GoalsBarView: View {
                         .onSubmit(tryEnd)
                         .onChange(of: phrase) { phraseError = false }
                     Button("Cancel") { ui.confirmingEnd = false; phrase = "" }
-                } else if !s.isTimeUp {
-                    Button("End session") {
+                } else if s.isPaused {
+                    Button("end session") {
                         if isEarly(s) { ui.confirmingEnd = true } else { actions.end() }
                     }
+                    .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+                    Button("Resume") { actions.resume() }
+                        .buttonStyle(.borderedProminent).tint(Palette.stroke)
+                        .controlSize(.small)
+                } else if !s.isTimeUp {
+                    Button("end session") {
+                        if isEarly(s) { ui.confirmingEnd = true } else { actions.end() }
+                    }
+                    .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+                    Button("Pause") { actions.pause() }
+                        .buttonStyle(.borderedProminent).tint(Palette.stroke)
+                        .controlSize(.small)
                 }
             }
             if !store.state.later.isEmpty { laterSection }
