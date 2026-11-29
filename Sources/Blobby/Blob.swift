@@ -67,6 +67,7 @@ struct JellyShape: Shape {
 }
 
 struct JellyFace: View {
+    @ObservedObject private var themeStore = ThemeStore.shared   // redraw when the theme flips
     var mood: Mood
     var body: some View {
         Canvas { ctx, size in
@@ -147,6 +148,7 @@ struct BlobArt: View {
 }
 
 struct TabChip: View {
+    @ObservedObject private var themeStore = ThemeStore.shared   // redraw when the theme flips
     var label: String
     var body: some View {
         HStack(spacing: 4) {

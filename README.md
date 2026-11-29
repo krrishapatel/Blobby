@@ -1,6 +1,6 @@
 # Blobby 🫧
 
-A macOS menu bar app that keeps you on task. You say what you're working on, and a pink jelly blob watches the front app and your browser tabs. Anything off-task gets a short warning, then the blob walks over and closes the tab or hides the app. It also keeps your to-dos, long-term goals and daily check-ins in a small bar in the corner of your screen.
+A macOS menu bar app that keeps you on task. You say what you're working on, and a jelly blob watches the front app and your browser tabs. Anything off-task gets a short warning, then the blob walks over and closes the tab or hides the app. It also keeps your to-dos, long-term goals and daily check-ins in a small bar in the corner of your screen.
 
 ## Run it
 
@@ -28,7 +28,7 @@ The first time you lock in and switch to Chrome or Safari, macOS asks whether Bl
 
 - Today is a checklist. Click an item to edit it, drag to reorder, and check it off when it's done. Unfinished items carry over to the next day.
 - Add a day to schedule something, like `post on ed about extra credit monday`, `email prof dec 3` or `laundry tmrw`. It waits in Upcoming until that day.
-- Later holds things without a date. Plan one for a specific day with the calendar menu, or move it to Today. Items sitting in Later for a week come back as suggestions. Later also has a notes box; drag its bottom edge for more room.
+- Later holds things without a date. Plan one for a day with the calendar menu and it moves into Today on that day, or move it to Today now. Items sitting in Later for a week come back as suggestions. Later also has a notes box; drag its bottom edge for more room.
 - Goals are long-term, with optional lines underneath. The blob brings up a goal that fits what you're locked in on.
 - Morning check-in: the first time you use your Mac each day, the bar walks you through your goals and asks for one thing to do today.
 - Night check-in: around 9pm the blob tells you how much is left today and what's due tomorrow.

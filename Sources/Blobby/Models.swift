@@ -287,6 +287,12 @@ final class Store: ObservableObject {
         state.tasks.append(TaskItem(text: item.text.lowercased(), fromLater: id))
     }
     func isInToday(_ laterID: UUID) -> Bool { state.tasks.contains { $0.fromLater == laterID && !$0.done } }
+    /// Scheduled Later items wait in Upcoming, then land in Today on their day. They keep their date in Later
+    /// until you check them off (deleting one from Today just unschedules it).
+    func pullScheduledLater() {
+        let end = Self.endOfToday()
+        for t in backlog where (t.planned ?? .distantFuture) < end && !isInToday(t.id) { pullToToday(t.id) }
+    }
 
     func plan(_ id: UUID, _ day: Date?) {
         var b = backlog
@@ -294,13 +300,12 @@ final class Store: ObservableObject {
     }
 
     static let staleAfterDays = 7
-    /// Later items to suggest under Today: planned for today (or overdue), or sitting a week+ with no plan.
+    /// Later items to suggest under Today: sitting a week+ with no plan (scheduled ones move into Today by themselves).
     func laterDue(now: Date = Date()) -> [TaskItem] {
         let cal = Calendar.current
-        let endOfToday = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: now))!
         return backlog.filter { t in
             guard !isInToday(t.id) else { return false }
-            if let p = t.planned { return p < endOfToday }
+            if t.planned != nil { return false }
             guard let added = t.added else { return false }
             return (cal.dateComponents([.day], from: added, to: now).day ?? 0) >= Self.staleAfterDays
         }
@@ -411,7 +416,10 @@ final class Store: ObservableObject {
               let to = state.tasks.firstIndex(where: { $0.id == target }), from != to else { return }
         state.tasks.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
     }
-    func removeTask(_ id: UUID) { state.tasks.removeAll { $0.id == id } }
+    func removeTask(_ id: UUID) {
+        if let from = state.tasks.first(where: { $0.id == id })?.fromLater { plan(from, nil) }   // so it doesn't come right back
+        state.tasks.removeAll { $0.id == id }
+    }
     /// Removes finished one-off items; daily items stay (they reset tomorrow).
     func clearDone() { state.tasks.removeAll { $0.done && !$0.isDaily } }
     /// New day: finished one-offs go away, daily items come back unchecked.

@@ -57,6 +57,7 @@ struct FlowLayout: Layout {
 }
 
 struct Chip: View {
+    @ObservedObject private var themeStore = ThemeStore.shared   // redraw when the theme flips
     var text: String
     var onRemove: (() -> Void)?
     var body: some View {
@@ -112,11 +113,8 @@ struct GoalsBarView: View {
     static let quitPhrase = "i am choosing to stop"
 
     var body: some View {
-        // crossfade the old and new colors when the theme flips
-        ZStack {
-            themed.id(themeStore.theme).transition(.opacity)
-        }
-        .animation(.easeInOut(duration: 0.35), value: themeStore.theme)
+        // colors blend in place when the theme flips (no rebuild, so nothing closes/reopens)
+        themed.animation(.easeInOut(duration: 0.35), value: themeStore.theme)
     }
 
     private var themed: some View {
@@ -203,7 +201,7 @@ struct GoalsBarView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
                 // tap to switch pink ↔ lavender
-                Button { withAnimation(.easeInOut(duration: 0.2)) { themeStore.toggle() } } label: {
+                Button { withAnimation(.easeInOut(duration: 0.35)) { themeStore.toggle() } } label: {
                     ThemeBuddy(theme: themeStore.theme)
                 }
                 .buttonStyle(.plain)
@@ -1055,6 +1053,7 @@ struct NotesResizeEdge: View {
 
 /// Today checkbox: pink ring that fills pink with a white check, with a little pop.
 struct PinkRing: View {
+    @ObservedObject private var themeStore = ThemeStore.shared   // redraw when the theme flips
     var done: Bool
     var body: some View {
         ZStack {

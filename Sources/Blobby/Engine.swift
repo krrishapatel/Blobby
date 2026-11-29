@@ -201,6 +201,7 @@ final class Engine {
     private func tick() {
         if Self.debug, store.state.session != nil { NSLog("blobby tick acting=\(acting) querying=\(querying) sideBusy=\(sideBusy)") }
         newDayCleanup()
+        store.pullScheduledLater()
         morningCheck()
         announceScheduled()
         eveningCheck()
