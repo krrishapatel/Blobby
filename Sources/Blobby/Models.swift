@@ -506,7 +506,7 @@ enum DueParse {
         ("friday", 6), ("fri", 6), ("saturday", 7), ("sat", 7)]
     private static let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
-    /// "post on ed abt extra credit monday" → ("post on ed abt extra credit", next Monday)
+    /// "ask prof abt extra credit monday" → ("ask prof abt extra credit", next Monday)
     /// Understands today/tonight, tomorrow/tmrw, weekdays (optionally "on"/"by"/"next"), "dec 3", "12/3".
     static func parse(_ raw: String, now: Date = Date()) -> (text: String, date: Date?) {
         let cal = Calendar.current

@@ -868,7 +868,7 @@ struct GoalsBarView: View {
         if over { hovered = id } else if hovered == id { hovered = nil }
     }
 
-    /// Dated to-dos waiting for their day ("post on ed abt extra credit · Mon").
+    /// Dated to-dos waiting for their day ("ask prof abt extra credit · Mon").
     private var upcomingSection: some View {
         let entries = store.upcoming
         return VStack(alignment: .leading, spacing: 4) {

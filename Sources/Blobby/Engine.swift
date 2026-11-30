@@ -538,7 +538,7 @@ final class Engine {
         }
     }
 
-    /// Once a day: "today: post on ed abt extra credit 💗" for things you scheduled for today.
+    /// Once a day: "today: ask prof abt extra credit 💗" for things you scheduled for today.
     /// First time you're actually using the Mac each day (after 5am): open the goals check-in.
     private func morningCheck() {
         let cal = Calendar.current

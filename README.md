@@ -28,7 +28,7 @@ The first time you lock in and switch to Chrome or Safari, macOS asks whether Bl
 
 - Today is a checklist. Click an item to edit it, drag to reorder, and check it off when it's done. Unfinished items carry over to the next day.
 - Today is split into School, Growth (interview prep, OAs, recruiting, reading, side projects) and Life (workouts, errands, everything else). Blobby guesses the section from the words, and course codes or Canvas items go to School. Hover an item and click its label to change it, drag it into another section, or end it with `#school`, `#growth` or `#life`. Upcoming shows each item's section as a colored dot.
-- Add a day to schedule something, like `post on ed about extra credit monday`, `email prof dec 3` or `laundry tmrw`. It waits in Upcoming until that day.
+- Add a day to schedule something, like `ask prof about extra credit monday`, `email prof dec 3` or `laundry tmrw`. It waits in Upcoming until that day.
 - Later holds things without a date. Plan one for a day with the calendar menu and it moves into Today on that day, or move it to Today now. Items sitting in Later for a week come back as suggestions. Later also has a notes box; drag its bottom edge for more room.
 - Goals are long-term, with optional lines underneath. The blob brings up a goal that fits what you're locked in on.
 - Morning check-in: the first time you use your Mac each day, the bar walks you through your goals and asks for one thing to do today.

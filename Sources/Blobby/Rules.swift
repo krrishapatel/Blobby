@@ -414,11 +414,11 @@ enum SelfTest {
         check("self-learning session picks the self-learning goal", GoalMatch.pick(myGoals, for: "self-learning: ai/ml videos")?.text == "an hour of self-learning a day")
         check("interview prep favors the job goal", GoalMatch.pick(myGoals, for: "internship interview prep")?.text == "land an internship or job i'm excited about")
         let sat = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 16))!   // a Saturday
-        let mon = DueParse.parse("post on ed abt my extra credit monday", now: sat)
-        check("due: '… monday' → Mon Nov 30, text cleaned", mon.text == "post on ed abt my extra credit"
+        let mon = DueParse.parse("ask prof abt my extra credit monday", now: sat)
+        check("due: '… monday' → Mon Nov 30, text cleaned", mon.text == "ask prof abt my extra credit"
               && Calendar.current.dateComponents([.month, .day], from: mon.date!) == DateComponents(month: 11, day: 30))
-        let onMon = DueParse.parse("put slides on ed on mon", now: sat)
-        check("due: 'on mon' keeps 'on ed' in the text", onMon.text == "put slides on ed" && onMon.date != nil)
+        let onMon = DueParse.parse("put slides on drive on mon", now: sat)
+        check("due: 'on mon' keeps 'on drive' in the text", onMon.text == "put slides on drive" && onMon.date != nil)
         let dec3 = DueParse.parse("email prof dec 3", now: sat)
         check("due: 'dec 3'", dec3.text == "email prof" && Calendar.current.component(.day, from: dec3.date!) == 3)
         let tmrw = DueParse.parse("do laundry tmrw", now: sat)
@@ -435,7 +435,7 @@ enum SelfTest {
         check("side: lecture video mentioning the class stays", !bg("https://www.youtube.com/watch?v=2", "BIO 2100 Lecture 4", pip: true))
         check("side: unknown streaming site closes while a video floats", bg("https://somestream.to/watch/show-s1-episode-3", "Show S1 E3", pip: true) && !bg("https://somestream.to/watch/show-s1-episode-3", "Show S1 E3", pip: false))
         check("side: docs tab stays", !bg("https://docs.google.com/document/d/1", "notes", pip: true))
-        let areaCases: [(String, Area)] = [("bio 2100 exam prep", .school), ("post on ed abt extra credit", .school),
+        let areaCases: [(String, Area)] = [("bio 2100 exam prep", .school), ("ask prof abt extra credit", .school),
             ("schedule ta meeting", .school), ("email prof", .school), ("print exam cheatsheet", .school),
             ("company oa", .growth), ("behavioral prep", .growth), ("reading", .growth), ("ai learning", .growth),
             ("email n reject a company", .growth), ("neetcode 150", .growth), ("top 100 liked", .life),
