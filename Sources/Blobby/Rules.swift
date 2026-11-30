@@ -441,6 +441,15 @@ enum SelfTest {
             ("email n reject a company", .growth), ("neetcode 150", .growth), ("top 100 liked", .life),
             ("pushups", .life), ("skincare", .life), ("do laundry", .life)]
         for (text, want) in areaCases { check("label: '\(text)' → \(want.rawValue)", Area.guess(text) == want) }
+        do {   // week = since Monday; average over the days so far
+            func at(_ d: Int) -> Date { Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: d, hour: 12))! }
+            var p = Progress()
+            p.add(5 * 3600, now: at(29))   // Sun: last week
+            p.add(3600, now: at(30))       // Mon
+            p.add(2 * 3600, now: at(31))   // Tue Dec 1
+            let w = p.thisWeek(now: at(32))   // Wed Dec 2
+            check("week: Mon+Tue only, 3 days in", abs(w.seconds - 3 * 3600) < 1 && w.days == 3)
+        }
         let tagged = Area.takeTag("go on a walk #growth")
         check("label: #tag wins", tagged.text == "go on a walk" && tagged.area == .growth)
         var prog = Progress()

@@ -486,7 +486,9 @@ struct GoalsBarView: View {
         let todayHours = p.dayKey == todayKey ? p.daySeconds / 3600 : 0
         let streak = p.currentStreak()
         return HStack(spacing: 4) {
-            Text("today \(Growth.hoursText(todayHours)) · \(Growth.hoursText(p.hours)) total")
+            let week = p.thisWeek()
+            Text("today \(Growth.hoursText(todayHours)) · \(Growth.hoursText(week.seconds / 3600)) this week · \(Growth.hoursText(week.seconds / 3600 / Double(week.days)))/day")
+                .help("\(Growth.hoursText(p.hours)) locked in all time")
             if streak > 0 {
                 Text("·")
                 // a flame in the theme color (pink or lavender), same icon either way

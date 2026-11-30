@@ -127,6 +127,7 @@ struct Progress: Codable, Equatable {
     var daySeconds: Double = 0
     var streak = 0
     var lastStreakDay: Double = 0    // last day that counted toward the streak
+    var byDay: [String: Double]?     // focused seconds per day (last ~2 weeks), keyed by day start
 
     static let streakMinutes: Double = 25   // a day counts once you've locked in this long
 
@@ -138,6 +139,10 @@ struct Progress: Codable, Equatable {
         seconds += s
         if dayKey != today { dayKey = today; daySeconds = 0 }
         daySeconds += s
+        var d = byDay ?? [:]
+        d[String(Int(today))] = daySeconds
+        d = d.filter { (Double($0.key) ?? 0) > today - 15 * 86400 }
+        byDay = d
         if daySeconds >= Self.streakMinutes * 60 && lastStreakDay != today {
             streak = lastStreakDay == yesterday ? streak + 1 : 1
             lastStreakDay = today
@@ -152,6 +157,19 @@ struct Progress: Codable, Equatable {
         return (lastStreakDay == today || lastStreakDay == yesterday) ? streak : 0
     }
     var hours: Double { seconds / 3600 }
+
+    /// Focused seconds since Monday, and how many days of the week have gone by (today included).
+    func thisWeek(now: Date = Date()) -> (seconds: Double, days: Int) {
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = .current
+        let today = cal.startOfDay(for: now)
+        let sinceMonday = (cal.component(.weekday, from: today) + 5) % 7   // Mon 0 … Sun 6
+        let monday = cal.date(byAdding: .day, value: -sinceMonday, to: today)!.timeIntervalSince1970
+        var d = byDay ?? [:]
+        if dayKey > 0 { d[String(Int(dayKey))] = daySeconds }
+        let secs = d.filter { (Double($0.key) ?? 0) >= monday - 1 && (Double($0.key) ?? 0) <= today.timeIntervalSince1970 + 1 }
+                    .values.reduce(0, +)
+        return (secs, sinceMonday + 1)
+    }
 }
 
 enum Growth {
