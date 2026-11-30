@@ -185,6 +185,7 @@ struct SessionStats: Codable {
     var interventions = 0
     var awaySeconds: Double = 0
     var distractions: [String: Int] = [:]
+    var drifts: Int?          // times you wandered to an off-task tab or app (even if you came back on your own)
 }
 
 struct Session: Codable {

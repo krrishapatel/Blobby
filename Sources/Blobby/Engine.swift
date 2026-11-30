@@ -31,6 +31,7 @@ final class Engine {
     private var pendingApproval: String?
     private var visitApproved: String?   // you tapped "it's for my task" on this site/app: good until you leave it
     private var switches: [Date] = []
+    private var driftCounted: String?   // the tab/app whose visit just counted as a drift
     private var lastThrash = Date.distantPast
     private var offenses: [Date] = []
     private var usage: [String: [Date]] = [:]   // seconds spent in Spotify/Messages, rolling hour
@@ -296,6 +297,10 @@ final class Engine {
             visitApproved = nil   // came back later → ask again (could be for something else this time)
             offTopicSince = nil
             if ctx.bundleID != Bundle.main.bundleIdentifier { switches.append(now) }
+            if case .allowed = Rules.classify(ctx, session: s) {} else if !(Rules.callApps.contains(ctx.bundleID) && CallDetect.micInUse()) {
+                store.state.session?.stats.drifts = (store.state.session?.stats.drifts ?? 0) + 1
+                driftCounted = id
+            } else { driftCounted = nil }
             if blob.isPeeking { blob.goHome() }   // you left on your own 💗
         }
 
@@ -753,6 +758,10 @@ final class Engine {
             blob.say(.happy, "ok, this time 🫡", for: 2)
         } else if pendingApproval != nil, blob.isPeeking {
             visitApproved = hostID   // just this visit
+            if driftCounted == hostID, let n = store.state.session?.stats.drifts, n > 0 {   // you said it's for your task: not a drift
+                store.state.session?.stats.drifts = n - 1
+                driftCounted = nil
+            }
             pendingApproval = nil
             peekedID = nil
             blob.say(.happy, "ok, this time 🫡", for: 2)

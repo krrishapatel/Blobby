@@ -566,7 +566,8 @@ struct GoalsBarView: View {
                     .onSubmit { store.addKeyword(newKeyword); newKeyword = "" }
             }
             HStack {
-                Text("Blob stepped in \(s.stats.interventions)×").font(.caption).foregroundStyle(.secondary)
+                Text("Blob stepped in \(s.stats.interventions)× · you drifted \(s.stats.drifts ?? 0)×").font(.caption).foregroundStyle(.secondary)
+                    .help("Drifted = every time you switched to an off-task tab or app, even if you came back before Blob stepped in")
                 Spacer()
                 if ui.confirmingEnd {
                     TextField("type “\(Self.quitPhrase)”", text: $phrase)
