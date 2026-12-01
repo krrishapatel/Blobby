@@ -16,10 +16,12 @@ struct BarActions {
 final class BarUI: ObservableObject {
     weak var window: NSWindow?
     @Published var expanded = false {
-        didSet { if !expanded { showUpcoming = false } }   // reopen with Upcoming folded
+        // reopen on Today, with Upcoming folded and Notes back to page 1 at its normal size (switching tabs keeps them)
+        didSet { if !expanded { showUpcoming = false; laterNotesHeight = 52; tab = .today; notePage = 0 } }
     }
     @Published var notesExpanded = false
     @Published var laterNotesHeight: CGFloat = 52   // drag the bottom edge to change
+    @Published var notePage = 0                     // which note page is on top
     @Published var confirmingEnd = false
     @Published var showLater = false
     @Published var showConnect = false
@@ -96,14 +98,19 @@ struct GoalsBarView: View {
 
     @State private var goalText = ""
     @State private var minutes = 60
-    @State private var newKeyword = ""
     @State private var phrase = ""
     @State private var phraseError = false
     @State private var newTask = ""
     @State private var dragging: UUID?
+    @State private var dragID: UUID?               // Today row being dragged
+    @State private var dragShift: CGSize = .zero    // how far it's lifted from its spot
+    @State private var dragOrigin: CGRect = .zero
+    @State private var dragStartIndent = false
+    @State private var rowFrames: [UUID: CGRect] = [:]
     @State private var draggingGoal: UUID?
     @State private var newGoal = ""
     @State private var newLater = ""
+    @State private var confirmDeletePage: Int?
     @State private var morningAnswer = ""
     @FocusState private var mainField: MainField?
     enum MainField: Hashable { case lockIn, addToday }
@@ -390,12 +397,16 @@ struct GoalsBarView: View {
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                                 .focused($goalFocus, equals: .why(g.id))
+                                // Tab = break the line right where the cursor is (works mid-sentence too)
+                                .onKeyPress(.tab) { Self.breakLineAtCursor() ? .handled : .ignored }
                                 .onSubmit {
-                                    // Return = new sub-line; Return on an empty line = done
-                                    if g.why.isEmpty || g.why.hasSuffix("\n") {
+                                    // Return = new sub-line at the cursor; Return on an empty last line = done
+                                    let tv = Self.activeTextView()
+                                    let atEnd = tv.map { $0.selectedRange().location >= ($0.string as NSString).length } ?? true
+                                    if atEnd && (g.why.isEmpty || g.why.hasSuffix("\n")) {
                                         store.updateGoal(g.id, why: g.why.trimmingCharacters(in: .whitespacesAndNewlines))
                                         goalFocus = nil
-                                    } else {
+                                    } else if !Self.breakLineAtCursor() {
                                         store.updateGoal(g.id, why: g.why + "\n")
                                     }
                                 }
@@ -481,12 +492,20 @@ struct GoalsBarView: View {
     }
 
     private var progressFooter: some View {
-        let p = store.progress
-        let todayKey = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
+        // ticks every 6 min (0.1h, the smallest step the hours show) so a running session counts right away, not only once it ends
+        TimelineView(.periodic(from: .now, by: 360)) { ctx in progressLine(now: ctx.date) }
+    }
+
+    private func progressLine(now: Date) -> some View {
+        var p = store.progress
+        if let s = store.state.session {   // add the session that's running now
+            p.add(max(0, s.focusedSeconds(now: now)), now: now)
+        }
+        let todayKey = Calendar.current.startOfDay(for: now).timeIntervalSince1970
         let todayHours = p.dayKey == todayKey ? p.daySeconds / 3600 : 0
-        let streak = p.currentStreak()
+        let streak = p.currentStreak(now: now)
         return HStack(spacing: 4) {
-            let week = p.thisWeek()
+            let week = p.thisWeek(now: now)
             Text("today \(Growth.hoursText(todayHours)) · \(Growth.hoursText(week.seconds / 3600)) this week · \(Growth.hoursText(week.seconds / 3600 / Double(week.days)))/day")
                 .help("\(Growth.hoursText(p.hours)) locked in all time")
             if streak > 0 {
@@ -555,16 +574,7 @@ struct GoalsBarView: View {
     private func sessionSection(_ s: Session) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if s.isTimeUp || ui.previewTimeUp { timeUpRow }
-            // label, chips and "+ add word" all on one line (wraps only if there are lots of words)
-            FlowLayout {
-                Text("Allowed when the tab, email or file mentions").font(.caption).foregroundStyle(.secondary)
-                    .padding(.top, 3)
-                ForEach(Keywords.display(s.keywords), id: \.self) { k in Chip(text: k, onRemove: { store.removeKeyword(k) }) }
-                TextField("+ add word", text: $newKeyword)
-                    .textFieldStyle(.plain).font(.caption).frame(width: 80)
-                    .padding(.top, 3)
-                    .onSubmit { store.addKeyword(newKeyword); newKeyword = "" }
-            }
+            // the words that count as on-task are worked out from what you typed; no need to show or edit them
             HStack {
                 Text("Blob stepped in \(s.stats.interventions)× · you drifted \(s.stats.drifts ?? 0)×").font(.caption).foregroundStyle(.secondary)
                     .help("Drifted = every time you switched to an off-task tab or app, even if you came back before Blob stepped in")
@@ -608,15 +618,19 @@ struct GoalsBarView: View {
     }
 
     private var laterSection: some View {
-        DisclosureGroup("Closed for later (\(store.state.later.count)) · clears when you're done", isExpanded: $ui.showLater) {
+        // in the theme color (pink or lavender), links included
+        DisclosureGroup(isExpanded: $ui.showLater) {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(store.state.later.prefix(12)) { item in
                     Button(item.title) { if let u = URL(string: item.url) { NSWorkspace.shared.open(u) } }
-                        .buttonStyle(.link).lineLimit(1).font(.caption)
+                        .buttonStyle(.plain).foregroundStyle(Palette.stroke).lineLimit(1).font(.caption)
                 }
             }
             .padding(.top, 4)
+        } label: {
+            Text("Closed for later (\(store.state.later.count))").foregroundStyle(Palette.stroke)
         }
+        .tint(Palette.stroke)
         .font(.caption)
     }
 
@@ -841,22 +855,81 @@ struct GoalsBarView: View {
             .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fill.opacity(0.18)))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
 
-            Text("Notes").font(.system(size: 14, weight: .semibold, design: .rounded))
+            notesPad
+        }
+    }
+
+    // MARK: Notes: a few pages, dots on the right of the title flip between them
+    private var notesPad: some View {
+        let pages = store.notePages
+        let i = min(ui.notePage, pages.count - 1)
+        let page = pages[i]
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("Notes").font(.system(size: 14, weight: .semibold, design: .rounded))
+                if let k = confirmDeletePage, pages.indices.contains(k) {
+                    Text("delete this page?").font(.caption).foregroundStyle(.secondary)
+                    Button("yes") { store.deleteNotePage(k); ui.notePage = max(0, min(ui.notePage, store.notePages.count - 1)); confirmDeletePage = nil }
+                        .buttonStyle(.plain).font(.caption).foregroundStyle(Palette.stroke)
+                    Button("no") { confirmDeletePage = nil }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                HStack(spacing: 5) {
+                    ForEach(Array(pages.enumerated()), id: \.element.id) { k, p in
+                        Circle()
+                            .fill(k == i ? Palette.stroke : Color.clear)
+                            .overlay(Circle().stroke(Palette.stroke, lineWidth: 0.9))
+                            .frame(width: 4, height: 4)
+                            .contentShape(Circle().inset(by: -5))
+                            .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { ui.notePage = k }; confirmDeletePage = nil }
+                            .help("page \(k + 1)")
+                            .contextMenu {
+                                if pages.count > 1 {
+                                    Button("Delete page") {
+                                        if p.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                            store.deleteNotePage(k); ui.notePage = max(0, min(ui.notePage, store.notePages.count - 1))
+                                        } else { ui.notePage = k; confirmDeletePage = k }
+                                    }
+                                }
+                            }
+                    }
+                    if pages.count < Store.maxNotePages {
+                        Button {
+                            if let k = store.addNotePage() {
+                                withAnimation(.easeInOut(duration: 0.2)) { ui.notePage = k }
+                            }
+                        } label: { Image(systemName: "plus").font(.system(size: 6, weight: .bold)) }
+                            .buttonStyle(.plain).foregroundStyle(Palette.stroke).help("New page")
+                    }
+                }
+                .padding(.trailing, 2)
+            }
             ZStack(alignment: .topLeading) {
-                TextEditor(text: Binding(get: { store.state.laterNotes ?? "" }, set: { store.state.laterNotes = $0 }))
+                TextEditor(text: Binding(get: { page.text }, set: { store.setNoteText(i, $0) }))
                     .font(.system(size: 13))
                     .scrollContentBackground(.hidden)
                     .padding(6)
-                if (store.state.laterNotes ?? "").isEmpty {
+                if page.text.isEmpty {
                     Text("Anything to remember…").font(.system(size: 13)).foregroundStyle(.tertiary)
                         .padding(.horizontal, 11).padding(.vertical, 6)
                         .allowsHitTesting(false)
                 }
             }
+            .id(page.id)
+            .transition(.opacity)   // same crossfade as switching Today / Later / Goals
             .frame(height: ui.laterNotesHeight)
             .overlay(alignment: .bottom) { NotesResizeEdge(ui: ui) }
-            .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fill.opacity(0.18)))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
+            .background(sheet(0.18))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.stroke.opacity(0.25), lineWidth: 0.5))
+        }
+    }
+
+    /// The note page background: solid underneath, tinted with the theme.
+    private func sheet(_ tint: Double) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .windowBackgroundColor))
+            RoundedRectangle(cornerRadius: 8).fill(Palette.fill.opacity(tint))
+            RoundedRectangle(cornerRadius: 8).stroke(Palette.stroke.opacity(0.2), lineWidth: 0.5)
         }
     }
 
@@ -932,10 +1005,10 @@ struct GoalsBarView: View {
            cur.text.trimmingCharacters(in: .whitespaces).isEmpty { store.removeTask(t.id) }
     }
 
-    private func todayRow(_ t: TaskItem) -> some View {
+    private func todayRow(_ t: TaskItem, indented: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 8) {
             // plain tap target (not a Button) so a drag can start here too
-            PinkRing(done: t.done)
+            PinkRing(done: t.done, small: indented)
                 .padding(.top, 1)
                 .contentShape(Rectangle())
                 .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { store.toggle(t.id) } }
@@ -975,18 +1048,43 @@ struct GoalsBarView: View {
             .buttonStyle(.plain).foregroundStyle(.tertiary)
             .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
         }
+        .padding(.leading, indented ? 24 : 0)   // inside the drag/drop area, so indenting doesn't shift where the pointer is
         .onHover { over in hover(t.id, over) }
         .font(.system(size: 13))
         .modifier(TracksEditFrame(ui: ui, active: ui.editingTask == t.id))
         .contentShape(Rectangle())
-        // drag the row itself to reorder
-        .onDrag {
-            dragging = t.id
-            clearDragWhenMouseUp()
-            return NSItemProvider(object: t.id.uuidString as NSString)
-        }
-        .opacity(dragging == t.id ? 0.4 : 1)
-        .onDrop(of: [UTType.text], delegate: TaskDropDelegate(target: t.id, store: store, dragging: $dragging))
+        .background(GeometryReader { g in Color.clear.preference(key: RowFramesKey.self, value: [t.id: g.frame(in: .global)]) })
+        // drag the row itself: it stays in the list, up/down reorders, a little sideways indents
+        .offset(dragID == t.id ? dragShift : .zero)
+        .scaleEffect(dragID == t.id ? 1.02 : 1)
+        .zIndex(dragID == t.id ? 1 : 0)
+        .simultaneousGesture(rowDrag(t), including: ui.editingTask == t.id ? .subviews : .all)
+    }
+
+    private func rowDrag(_ t: TaskItem) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .onChanged { v in
+                if dragID != t.id {
+                    dragID = t.id
+                    dragOrigin = rowFrames[t.id] ?? .zero
+                    dragStartIndent = t.indent == true
+                }
+                let y = dragOrigin.midY + v.translation.height
+                // passed into another row → swap with it right away
+                if let other = rowFrames.first(where: { $0.key != t.id && $0.value.minY + 3 < y && y < $0.value.maxY - 3 })?.key {
+                    withAnimation(.easeOut(duration: 0.12)) { store.moveTask(t.id, onto: other) }
+                }
+                let dx = v.translation.width
+                let want = dx > 16 ? true : (dx < -16 ? false : dragStartIndent)
+                if (store.state.tasks.first { $0.id == t.id }?.indent == true) != want {
+                    withAnimation(.easeOut(duration: 0.12)) { store.setIndent(t.id, want) }
+                }
+                let home = rowFrames[t.id] ?? dragOrigin
+                dragShift = CGSize(width: max(-8, min(12, dx * 0.3)), height: y - home.midY)
+            }
+            .onEnded { _ in
+                withAnimation(.easeOut(duration: 0.15)) { dragID = nil; dragShift = .zero }
+            }
     }
 
     /// Small label on hover: click to move the item to School, Growth or Life.
@@ -1003,6 +1101,21 @@ struct GoalsBarView: View {
         .fixedSize()
         .foregroundStyle(.tertiary)
         .help("School, Growth or Life")
+    }
+
+    static func activeTextView() -> NSTextView? {
+        let windows = NSApp.windows.filter(\.isKeyWindow) + NSApp.windows
+        return windows.lazy.compactMap { $0.firstResponder as? NSTextView }.first
+    }
+
+    /// Puts a line break where the cursor is in the text box you're typing in.
+    @discardableResult
+    static func breakLineAtCursor() -> Bool {
+        // Blobby's bar is a panel that can be typed in without Blobby being the active app, so NSApp.keyWindow
+        // is often nil here: look for the text box in whichever window is taking keys.
+        guard let tv = Self.activeTextView() else { return false }
+        tv.insertNewlineIgnoringFieldEditor(nil)
+        return true
     }
 
     private var todaySection: some View {
@@ -1028,6 +1141,7 @@ struct GoalsBarView: View {
             }
             VStack(alignment: .leading, spacing: 5) {
                 // School / Growth / Life, each only when it has something in it
+                VStack(alignment: .leading, spacing: 5) {
                 ForEach(Area.allCases, id: \.self) { area in
                     let items = shown.filter { $0.kind == area }
                     if !items.isEmpty {
@@ -1037,9 +1151,12 @@ struct GoalsBarView: View {
                             Text("\(items.filter(\.done).count)/\(items.count)").font(.system(size: 10)).foregroundStyle(.tertiary)
                         }
                         .padding(.top, area == shown.first?.kind ? 0 : 4)
-                        ForEach(items) { t in todayRow(t) }
+                        // an indented item only shows indented when there's something above it in its section
+                        ForEach(Array(items.enumerated()), id: \.element.id) { k, t in todayRow(t, indented: k > 0 && t.indent == true) }
                     }
                 }
+                }
+                .onPreferenceChange(RowFramesKey.self) { rowFrames = $0 }
                 HStack(spacing: 8) {
                     Image(systemName: "plus").font(.system(size: 12)).foregroundStyle(.tertiary)
                     TextField("Add something for today", text: $newTask)
@@ -1103,18 +1220,20 @@ struct NotesResizeEdge: View {
 struct PinkRing: View {
     @ObservedObject private var themeStore = ThemeStore.shared   // redraw when the theme flips
     var done: Bool
+    var small = false   // indented sub-items get a smaller ring
     var body: some View {
         ZStack {
             Circle().fill(done ? Palette.stroke : Color.clear)
-            Circle().stroke(Palette.stroke, lineWidth: 1.6)
+            Circle().stroke(Palette.stroke, lineWidth: small ? 1.3 : 1.6)
             if done {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 8, weight: .heavy))
+                    .font(.system(size: small ? 6 : 8, weight: .heavy))
                     .foregroundStyle(.white)
                     .transition(.scale.combined(with: .opacity))
             }
         }
-        .frame(width: 15, height: 15)
+        .frame(width: small ? 11 : 15, height: small ? 11 : 15)
+        .frame(width: 15, height: 15)   // same column width, so the text lines up
         .scaleEffect(done ? 1.0 : 0.95)
         .animation(.spring(response: 0.25, dampingFraction: 0.5), value: done)
     }
@@ -1183,20 +1302,10 @@ struct ReorderDropDelegate: DropDelegate {
 }
 
 /// Live reorder while dragging a Today item over another one.
-struct TaskDropDelegate: DropDelegate {
-    let target: UUID
-    let store: Store
-    @Binding var dragging: UUID?
-
-    func dropEntered(info: DropInfo) {
-        guard let d = dragging, d != target else { return }
-        MainActor.assumeIsolated {
-            withAnimation(.easeInOut(duration: 0.15)) { store.moveTask(d, onto: target) }
-        }
-    }
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-    func performDrop(info: DropInfo) -> Bool { dragging = nil; return true }
-    func dropExited(info: DropInfo) {}
+/// Where each Today row sits on screen, for dragging.
+struct RowFramesKey: PreferenceKey {
+    static var defaultValue: [UUID: CGRect] = [:]
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) { value.merge(nextValue()) { $1 } }
 }
 
 final class KeyPanel: NSPanel {

@@ -30,6 +30,7 @@ enum SidePanel {
             let root = AXUIElementCreateApplication(app.processIdentifier)
             // Chrome only builds the web-page part of the tree once something asks for it.
             AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            DispatchQueue.main.async { chromeAXOn = true }
             var panels: [Panel] = []
             for w in children(root, attr: kAXWindowsAttribute) {
                 for area in find(w, maxDepth: 40, where: { role($0) == "AXWebArea" && isGemini($0) }) {
@@ -39,6 +40,18 @@ enum SidePanel {
                 }
             }
             DispatchQueue.main.async { done(panels) }
+        }
+    }
+
+    /// Whether Blobby has asked Chrome to build its accessibility tree (it costs Chrome a bit of memory and CPU).
+    private static var chromeAXOn = false
+
+    /// Tell Chrome it can stop keeping that extra tree (not locked in, paused, or Chrome in the background).
+    static func release() {
+        guard chromeAXOn, let app = NSRunningApplication.runningApplications(withBundleIdentifier: chrome).first else { return }
+        chromeAXOn = false
+        queue.async {
+            AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), "AXManualAccessibility" as CFString, kCFBooleanFalse)
         }
     }
 

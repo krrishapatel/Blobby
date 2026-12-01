@@ -438,11 +438,11 @@ final class BlobController {
     }
 
     /// Not locked in, but been scrolling a while: pops up, tappable, then leaves on its own.
-    func nudge(_ text: String) {
+    func nudge(_ text: String, for secs: Double = 15) {
         set(.curious, text, clickable: true, mode: .peeking)
         let g = gen
         move(to: peekSpot)
-        after(15) { if self.gen == g { self.hide() } }
+        after(secs) { if self.gen == g { self.hide() } }
     }
 
     /// Idle check: walks to the middle and taps on the glass until you move.

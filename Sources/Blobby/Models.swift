@@ -10,6 +10,7 @@ struct TaskItem: Codable, Identifiable, Equatable {
     var fromLater: UUID?   // Today items: the Later item it came from (checked off → removed from Later)
     var daily: Bool?       // Today items: comes back unchecked every day until you delete it
     var area: Area?        // School / Growth / Life (nil on older items: guessed from the words)
+    var indent: Bool?      // Today items: tucked under the item above (drag it right to indent, left to undo)
     var isDaily: Bool { daily == true }
     var kind: Area { area ?? Area.guess(text) }
 }
@@ -233,7 +234,14 @@ struct SavedState: Codable {
     var goals: [Goal]?   // long-term goals (optional so older saves still load)
     var backlog: [TaskItem]?   // "Later" tab: someday stuff, not today
     var progress: Progress?    // hours locked in + streak
-    var laterNotes: String?    // free-form notes on the Later tab
+    var laterNotes: String?    // free-form notes on the Later tab (the first page, before pages existed)
+    var notePages: [NotePage]? // Notes split into a few pages
+}
+
+struct NotePage: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    var text: String
 }
 
 @MainActor
@@ -288,6 +296,41 @@ final class Store: ObservableObject {
     // MARK: tasks
     // MARK: Later (backlog)
     var backlog: [TaskItem] { state.backlog ?? [] }
+    // MARK: note pages
+    static let maxNotePages = 5
+    /// Your note pages (old single notes become the first page).
+    var notePages: [NotePage] {
+        if let p = state.notePages, !p.isEmpty { return p }
+        return [NotePage(name: "notes", text: state.laterNotes ?? "")]
+    }
+    func setNoteText(_ i: Int, _ text: String) {
+        var p = notePages
+        guard p.indices.contains(i), p[i].text != text else { return }
+        p[i].text = text
+        state.notePages = p
+    }
+    /// Adds a blank page and returns its index (nil when you're at the max).
+    func addNotePage() -> Int? {
+        var p = notePages
+        guard p.count < Self.maxNotePages else { return nil }
+        p.append(NotePage(name: "page \(p.count + 1)", text: ""))
+        state.notePages = p
+        return p.count - 1
+    }
+    func renameNotePage(_ i: Int, _ name: String) {
+        var p = notePages
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard p.indices.contains(i), !n.isEmpty else { return }
+        p[i].name = String(n.prefix(20))
+        state.notePages = p
+    }
+    func deleteNotePage(_ i: Int) {
+        var p = notePages
+        guard p.count > 1, p.indices.contains(i) else { return }
+        p.remove(at: i)
+        state.notePages = p
+    }
+
     func addLater(_ text: String) {
         let tagged = Area.takeTag(text)
         let clean = tagged.text.lowercased()
@@ -447,6 +490,10 @@ final class Store: ObservableObject {
         if state.tasks[from].kind != state.tasks[to].kind { state.tasks[from].area = state.tasks[to].kind }
         state.tasks.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
     }
+    func setIndent(_ id: UUID, _ on: Bool) {
+        guard let i = state.tasks.firstIndex(where: { $0.id == id }), (state.tasks[i].indent == true) != on else { return }
+        state.tasks[i].indent = on ? true : nil
+    }
     func setArea(_ id: UUID, _ area: Area) {
         if let i = state.tasks.firstIndex(where: { $0.id == id }) { state.tasks[i].area = area }
         var b = backlog
@@ -605,3 +652,4 @@ enum Commands {
         return goal.isEmpty ? nil : (goal, end)
     }
 }
+

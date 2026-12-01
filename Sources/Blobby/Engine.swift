@@ -96,6 +96,7 @@ final class Engine {
     }
 
     func endSession() {
+        SidePanel.release()
         flushAway()
         var unlocked: String?
         // early = timer still had time left (or no timer and under 25 min)
@@ -158,6 +159,7 @@ final class Engine {
     private var pauseTimes: [Date] = []
 
     func pause() {
+        SidePanel.release()
         store.pause()
         FocusSync.turnOff()
         resetTracking()
@@ -301,7 +303,7 @@ final class Engine {
                 store.state.session?.stats.drifts = (store.state.session?.stats.drifts ?? 0) + 1
                 driftCounted = id
             } else { driftCounted = nil }
-            if blob.isPeeking { blob.goHome() }   // you left on your own 💗
+            if blob.isPeeking, !(waterAsking && blob.model.bubble?.contains("💧") == true) { blob.goHome() }   // you left on your own 💗
         }
 
         // Bouncing between tabs/apps nonstop
@@ -587,8 +589,9 @@ final class Engine {
 
         let left = store.todayTasks.filter { !$0.done }.count
         let tomorrowNames = store.dueTomorrow.map(\.text) + (canvasDueTomorrow?() ?? [])
+        let water = waterToday == 0 ? "no water logged today 💧" : "💧 \(waterToday) \(waterToday == 1 ? "glass" : "glasses") of water today"
         guard left > 0 || !tomorrowNames.isEmpty else {
-            if always { blob.nudge("🌙 nothing left today, nothing due tomorrow") }
+            if always || waterToday > 0 { blob.nudge("🌙 nothing left today · " + water, for: 60) }
             return
         }
         var parts: [String] = []
@@ -596,11 +599,11 @@ final class Engine {
         if !tomorrowNames.isEmpty {
             parts.append("\(tomorrowNames.count) due tomorrow")
         }
-        let msg = "🌙 " + parts.joined(separator: ", ")
+        let msg = "🌙 " + parts.joined(separator: ", ") + " · " + water
         if store.state.session == nil {
-            blob.nudge(msg + " · tap to plan")
+            blob.nudge(msg + " · tap to plan", for: 60)
         } else {
-            blob.say(.calm, msg, for: 6)
+            blob.say(.calm, msg, for: 20)
         }
     }
 
@@ -639,9 +642,9 @@ final class Engine {
         let list = due.prefix(2).map { Rules.short($0.text) }.joined(separator: " + ")
         let more = due.count > 2 ? " (+\(due.count - 2) more)" : ""
         if store.state.session == nil {
-            blob.nudge("today: \(list)\(more) 💗 tap me")
+            blob.nudge("today: \(list)\(more) 💗 tap me", for: 60)
         } else {
-            blob.say(.happy, "today: \(list)\(more) 💗", for: 5)
+            blob.say(.happy, "today: \(list)\(more) 💗", for: 15)
         }
     }
 
@@ -686,18 +689,36 @@ final class Engine {
     private var lastWater = Date()
     private static let waterEvery: TimeInterval = 60 * 60
     private static let waterLines = ["sip of water? 💧", "hydration check 💧", "drink some water pls 💧",
-                                     "water break 💧 then back to it", "your brain wants water 💧"]
+                                     "water break 💧", "your brain wants water 💧"]
+    private var waterAsking = false
+
+    /// Glasses of water you tapped for today (resets when your day does).
+    var waterToday: Int {
+        let d = UserDefaults.standard
+        return d.double(forKey: "waterDay") == Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 ? d.integer(forKey: "waterCount") : 0
+    }
+    private func drankWater() {
+        let d = UserDefaults.standard
+        let n = waterToday + 1          // read before stamping the day, so a new day starts at 1
+        d.set(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970, forKey: "waterDay")
+        d.set(n, forKey: "waterCount")
+    }
+
     private func waterCheck() {
         let now = Date()
         guard now.timeIntervalSince(lastWater) >= Self.waterEvery, !acting, blob.mode == .home || blob.mode == .hidden else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
         guard idle < 60 else { return }   // only when you're actually here
         lastWater = now
-        blob.say(.happy, Self.waterLines.randomElement()!, for: 4)
-        // not locked in: the corner blob normally isn't showing, so tuck it away again afterwards
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { [weak self] in
-            guard let self, self.store.state.session == nil, self.blob.mode == .home else { return }
-            self.blob.hide()
+        waterAsking = true
+        blob.peek(.happy, Self.waterLines.randomElement()! + " tap me once you drink", clickable: true)
+        // no tap for 4 min: let it go (and tuck the blob away again if you're not locked in)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 240) { [weak self] in
+            guard let self, self.waterAsking else { return }
+            self.waterAsking = false
+            if self.blob.model.bubble?.contains("💧") == true {
+                if self.store.state.session == nil { self.blob.hide() } else { self.blob.goHome() }
+            }
         }
     }
 
@@ -709,8 +730,11 @@ final class Engine {
 
     /// Reads Chrome's Gemini side panel (needs Accessibility). Off-topic → warn, then close it 15s later.
     private func panelCheck(_ s: Session) {
-        guard !panelBusy, !acting,
-              !NSRunningApplication.runningApplications(withBundleIdentifier: SidePanel.chrome).isEmpty else { return }
+        // only while Chrome is the app in front: that's the only time its side panel is in your face
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == SidePanel.chrome else {
+            SidePanel.release(); panelWarnedAt = nil; return
+        }
+        guard !panelBusy, !acting else { return }
         guard SidePanel.allowed else {
             SidePanel.askIfNeeded()
             let hint = "To let Blobby check Chrome's Gemini side panel, turn on Blobby in System Settings → Privacy & Security → Accessibility."
@@ -746,6 +770,18 @@ final class Engine {
     }
 
     private func blobTapped() {
+        // tapped the water reminder: count a glass
+        if waterAsking, blob.isPeeking, blob.model.bubble?.contains("💧") == true {
+            waterAsking = false
+            drankWater()
+            blob.say(.happy, "yay 💧 that's \(waterToday) today", for: 2.5)
+            if store.state.session == nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                    if self?.store.state.session == nil, self?.blob.mode == .home { self?.blob.hide() }
+                }
+            }
+            return
+        }
         if store.state.session == nil {   // tapped a "wanna lock in?" nudge
             blob.hide()
             onNudgeTap?()
