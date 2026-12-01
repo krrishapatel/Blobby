@@ -486,6 +486,13 @@ enum SelfTest {
               Rules.classify(web("https://edstem.org/us/courses/1/discussion", "Ed Discussion"), session: exam).kind == "allowed"
               && Rules.classify(web("https://www.gradescope.com/courses/1", "Gradescope"), session: exam).kind == "allowed"
               && Rules.classify(web("https://canvas.example.edu/courses/9/files", "Files"), session: exam).kind == "allowed")
+        do {
+            func item(_ t: String, done: Bool = false, sub: Bool = false) -> TaskItem {
+                var x = TaskItem(text: t); x.done = done; x.indent = sub ? true : nil; x.area = .school; return x
+            }
+            let order = Store.doneLast([item("a"), item("a2", done: true, sub: true), item("a1", sub: true), item("b", done: true), item("b1", sub: true), item("c")]).map(\.text)
+            check("today order: done sub-item stays under its item, done items sink with theirs", order == ["a", "a1", "a2", "c", "b", "b1"])
+        }
         check("non-school session: ed still asks", Rules.classify(web("https://edstem.org/us/courses/1", "Ed"), session: interview).kind == "warn")
         check("github: asks during exam prep, fine for a coding session",
               Rules.classify(web("https://github.com/someone/repo", "repo"), session: exam).kind == "warn"

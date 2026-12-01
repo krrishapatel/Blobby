@@ -1121,8 +1121,9 @@ struct GoalsBarView: View {
     private var todaySection: some View {
         let open = store.todayTasks.filter { !$0.done }
         let done = store.todayTasks.filter { $0.done }
-        let ordered = open + done                       // finished stuff sinks to the bottom
-        let shown = ordered   // always show every Today item
+        let ordered = open + done
+        // finished main items sink to the bottom with their sub-items; a finished sub-item stays under its main item
+        let shown = Store.doneLast(store.todayTasks)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("Get Done Today").font(.system(size: 14, weight: .semibold, design: .rounded))

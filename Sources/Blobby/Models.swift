@@ -477,8 +477,39 @@ final class Store: ObservableObject {
     func toggle(_ id: UUID) {
         guard let i = state.tasks.firstIndex(where: { $0.id == id }) else { return }
         state.tasks[i].done.toggle()
+        let done = state.tasks[i].done
+        // a main item takes its indented sub-items with it (checked or unchecked together)
+        if state.tasks[i].indent != true {
+            for j in subItems(of: i) { state.tasks[j].done = done }
+        }
         // finished something that came from Later → it's done there too
-        if state.tasks[i].done, let from = state.tasks[i].fromLater { removeLater(from) }
+        for j in [i] + (state.tasks[i].indent != true ? subItems(of: i) : []) where done {
+            if let from = state.tasks[j].fromLater { removeLater(from) }
+        }
+    }
+    /// Display order for Today: each main item keeps its indented sub-items right under it (open ones first),
+    /// and finished main items (with their sub-items) sink to the bottom of their section.
+    nonisolated static func doneLast(_ items: [TaskItem]) -> [TaskItem] {
+        var out: [TaskItem] = []
+        for area in Area.allCases {
+            var groups: [[TaskItem]] = []
+            for t in items where t.kind == area {
+                if t.indent == true, !groups.isEmpty { groups[groups.count - 1].append(t) } else { groups.append([t]) }
+            }
+            let sorted = groups.filter { !$0[0].done } + groups.filter { $0[0].done }
+            for g in sorted { out += [g[0]] + g.dropFirst().filter { !$0.done } + g.dropFirst().filter(\.done) }
+        }
+        return out
+    }
+    /// The indented items right under task `i` in its section (stops at the next main item).
+    func subItems(of i: Int) -> [Int] {
+        let kind = state.tasks[i].kind
+        var out: [Int] = []
+        for j in state.tasks.indices.dropFirst(i + 1) where state.tasks[j].kind == kind {
+            guard state.tasks[j].indent == true else { break }
+            out.append(j)
+        }
+        return out
     }
     func renameTask(_ id: UUID, _ text: String) {
         if let i = state.tasks.firstIndex(where: { $0.id == id }) { state.tasks[i].text = text }
