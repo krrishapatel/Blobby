@@ -171,7 +171,16 @@ enum WindowInfo {
     }
 
     /// Window title — only available if Screen Recording is granted; nil otherwise (that's fine).
+    /// The front window's title. Accessibility first (window names from the window list are blank without
+    /// Screen Recording permission), then the window list.
     static func title(pid: pid_t) -> String? {
+        if AXIsProcessTrusted() {
+            let app = AXUIElementCreateApplication(pid)
+            var win: CFTypeRef?, title: CFTypeRef?
+            if AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &win) == .success, let win,
+               AXUIElementCopyAttributeValue(win as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success,
+               let t = title as? String, !t.isEmpty { return t }
+        }
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
         return list.first { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }?[kCGWindowName as String] as? String
     }

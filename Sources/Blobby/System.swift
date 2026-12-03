@@ -18,6 +18,13 @@ enum CallDetect {
         guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &running) == noErr else { return false }
         return running != 0
     }
+
+    /// Video-call apps. Mic on + one of these open = in a meeting (Discord etc. don't count).
+    static let callApps = ["com.apple.FaceTime", "us.zoom.xos", "com.microsoft.teams2", "com.microsoft.teams",
+                           "Cisco-Systems.Spark", "com.webex.meetingmanager", "com.cisco.webexmeetingsapp"]
+    static func callAppOpen() -> Bool {
+        NSWorkspace.shared.runningApplications.contains { callApps.contains($0.bundleIdentifier ?? "") }
+    }
 }
 
 /// Start Blobby when you log in.

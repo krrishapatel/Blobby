@@ -17,20 +17,27 @@ final class BarUI: ObservableObject {
     weak var window: NSWindow?
     @Published var expanded = false {
         // reopen on Today, with Upcoming folded and Notes back to page 1 at its normal size (switching tabs keeps them)
-        didSet { if !expanded { showUpcoming = false; laterNotesHeight = 52; tab = .today; notePage = 0 } }
+        didSet { if !expanded { showUpcoming = false; laterNotesHeight = 52; tab = .today; notePage = 0; showStats = false } }
     }
     @Published var notesExpanded = false
     @Published var laterNotesHeight: CGFloat = 52   // drag the bottom edge to change
+    @Published var showStats = false                // the week's stats card (tap the hours line)
     @Published var notePage = 0                     // which note page is on top
     @Published var confirmingEnd = false
     @Published var showLater = false
     @Published var showConnect = false
-    @Published var tab: Tab = .today
+    @Published var tab: Tab = .today {
+        didSet { if tab != oldValue { showStats = false } }   // the stats card closes when you switch tabs
+    }
     @Published var morningIndex: Int?   // morning check-in: which goal is showing (count = the final question)
     @Published var showUpcoming = false
     @Published var previewTimeUp = false   // blobby://timeup: show the time's-up row without ending your timer
     @Published var focusRequest = 0   // bumped by ⌃⌥B to put the cursor in the main field
     @Published var editingTask: UUID?
+    var pendingBlank: UUID?
+    @Published var pickingDay: UUID?      // the to-do whose "Pick a day…" calendar is open
+    var blankOpenedAt = Date.distantPast   // focus hiccups right after Return opens a line shouldn't close it   // the new line Return just made, before it opens for typing (so cleanup leaves it alone)
+    var statsFrame: CGRect = .zero      // the hours line + stats card, in window coords (clicks elsewhere close it)
     var editingFrame: CGRect = .zero    // where the item being edited is, in window coords
     @Published var editingGoal: UUID?   // published so the bar resizes when the extra line appears
     enum Tab { case today, later, goals }
@@ -110,7 +117,10 @@ struct GoalsBarView: View {
     @State private var draggingGoal: UUID?
     @State private var newGoal = ""
     @State private var newLater = ""
+    @State private var renamingPage: Int?
+    @State private var pageName = ""
     @State private var confirmDeletePage: Int?
+    @FocusState private var pageNameFocused: Bool
     @State private var morningAnswer = ""
     @FocusState private var mainField: MainField?
     enum MainField: Hashable { case lockIn, addToday }
@@ -463,9 +473,9 @@ struct GoalsBarView: View {
                 }
             }
             HStack(spacing: 8) {
-                Image(systemName: "plus").font(.system(size: 12)).foregroundStyle(.tertiary)
+                Image(systemName: "plus").font(.system(size: 11)).foregroundStyle(.tertiary)
                 TextField("Add a long-term goal", text: $newGoal)
-                    .textFieldStyle(.plain).font(.system(size: 13))
+                    .textFieldStyle(.plain).font(.system(size: 12))
                     .onSubmit {
                         let t = newGoal.trimmingCharacters(in: .whitespaces)
                         if !t.isEmpty { store.addGoal(t) }
@@ -497,10 +507,7 @@ struct GoalsBarView: View {
     }
 
     private func progressLine(now: Date) -> some View {
-        var p = store.progress
-        if let s = store.state.session {   // add the session that's running now
-            p.add(max(0, s.focusedSeconds(now: now)), now: now)
-        }
+        let p = store.liveProgress(now: now)
         let todayKey = Calendar.current.startOfDay(for: now).timeIntervalSince1970
         let todayHours = p.dayKey == todayKey ? p.daySeconds / 3600 : 0
         let streak = p.currentStreak(now: now)
@@ -527,13 +534,28 @@ struct GoalsBarView: View {
                     .focused($mainField, equals: .lockIn)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(startFromField)
-                Picker("", selection: $minutes) {
-                    ForEach(Array(stride(from: 10, through: 120, by: 10)), id: \.self) { m in
-                        Text("\(m) min").tag(m)
+                // native menu (arrow keys, type-to-jump, drag-select) behind a cute pink pill
+                Menu {
+                    Picker("", selection: $minutes) {
+                        ForEach(Array(stride(from: 10, through: 120, by: 10)), id: \.self) { m in
+                            Text("\(m) min").tag(m)
+                        }
+                        Text("No timer").tag(0)
                     }
-                    Text("No timer").tag(0)
+                    .pickerStyle(.inline).labelsHidden()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: minutes == 0 ? "infinity" : "timer").font(.system(size: 10, weight: .semibold))
+                        Text(minutes == 0 ? "No timer" : "\(minutes) min").font(.system(size: 12, weight: .medium, design: .rounded))
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).opacity(0.7)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10).frame(height: 24)
+                    .background(Capsule().fill(Palette.fill.opacity(0.35)))   // same soft pink as the selected tab
+                    .contentShape(Capsule())
                 }
-                .labelsHidden().frame(width: 96)
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                .fixedSize()
                 Button("Lock in", action: startFromField)
                     .disabled(goalText.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -617,15 +639,43 @@ struct GoalsBarView: View {
         } else { phraseError = true }
     }
 
+    /// Just the site's name ("LinkedIn", "YouTube"); tapping still opens the exact page.
+    nonisolated static func laterTitle(_ item: LaterItem) -> String {
+        // most titles end with the site's own name: "… | Site" or "… - Site"
+        let t = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        for sep in [" | ", " - ", " – ", " — "] {
+            if let r = t.range(of: sep, options: .backwards) {
+                let tail = t[r.upperBound...].trimmingCharacters(in: .whitespaces)
+                if !tail.isEmpty, tail.count <= 24 { return tail }
+            }
+        }
+        guard let host = URL(string: item.url)?.host?.lowercased() else { return t.isEmpty ? item.url : t }
+        let parts = host.split(separator: ".").filter { $0 != "www" && $0 != "m" }
+        let name = String(parts.count >= 2 ? parts[parts.count - 2] : parts.first ?? Substring(host))
+        let nice = ["linkedin": "LinkedIn", "youtube": "YouTube", "github": "GitHub", "tiktok": "TikTok",
+                    "instagram": "Instagram", "x": "X", "reddit": "Reddit", "netflix": "Netflix"]
+        return nice[name] ?? name.prefix(1).uppercased() + name.dropFirst()
+    }
+
+    private var laterLinks: AttributedString {
+        var out = AttributedString()
+        for (i, item) in store.state.later.prefix(12).enumerated() {
+            if i > 0 { var dot = AttributedString(" · "); dot.foregroundColor = Palette.stroke.opacity(0.6); out += dot }
+            var name = AttributedString(Self.laterTitle(item))
+            name.link = URL(string: item.url)
+            name.foregroundColor = Palette.stroke
+            out += name
+        }
+        return out
+    }
+
     private var laterSection: some View {
         // in the theme color (pink or lavender), links included
         DisclosureGroup(isExpanded: $ui.showLater) {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(store.state.later.prefix(12)) { item in
-                    Button(item.title) { if let u = URL(string: item.url) { NSWorkspace.shared.open(u) } }
-                        .buttonStyle(.plain).foregroundStyle(Palette.stroke).lineLimit(1).font(.caption)
-                }
-            }
+            // one line, "LinkedIn · YouTube", each name a link to its exact page (wraps if there are lots)
+            Text(laterLinks)
+                .font(.caption).tint(Palette.stroke)
+                .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 4)
         } label: {
             Text("Closed for later (\(store.state.later.count))").foregroundStyle(Palette.stroke)
@@ -642,9 +692,9 @@ struct GoalsBarView: View {
         if s.overdue || d < now { return "overdue" }
         let cal = Calendar.current
         let time = d.formatted(date: .omitted, time: .shortened)
-        if cal.isDateInToday(d) { return "due today \(time)" }
-        if cal.isDateInTomorrow(d) { return "due tomorrow" }
-        let days = cal.dateComponents([.day], from: cal.startOfDay(for: now), to: cal.startOfDay(for: d)).day ?? 0
+        if Calendar.current.isDateInToday(d) { return "due today \(time)" }
+        if Calendar.current.isDateInTomorrow(d) { return "due tomorrow" }
+        let days = cal.dateComponents([.day], from: Calendar.current.startOfDay(for: now), to: cal.startOfDay(for: d)).day ?? 0
         return days < 7 ? "due \(d.formatted(.dateTime.weekday(.abbreviated)))" : "due in \(days)d"
     }
 
@@ -698,6 +748,7 @@ struct GoalsBarView: View {
             ForEach(PlanDay.allCases.filter { !(hideToday && $0 == .today) }, id: \.self) { d in
                 Button(d.title) { apply(d.date()) }
             }
+            Button("Pick a day…") { ui.pickingDay = t.id }
             if let toLater {
                 Divider()
                 Button("Move to Later") { toLater() }
@@ -713,6 +764,24 @@ struct GoalsBarView: View {
         .fixedSize()
         .foregroundStyle(.tertiary)
         .help("Plan a day for this")
+        .popover(isPresented: Binding(get: { ui.pickingDay == t.id }, set: { if !$0, ui.pickingDay == t.id { ui.pickingDay = nil } }),
+                 arrowEdge: .bottom) {
+            MonthPicker(selected: t.planned, marks: dayMarks(except: t.id)) { d in
+                apply(d)
+                ui.pickingDay = nil
+            }
+        }
+    }
+
+    /// What's already on each day: planned to-dos and Later items, plus Canvas/Ed due dates.
+    private func dayMarks(except id: UUID) -> [Date: [String]] {
+        let cal = Calendar.current
+        var m: [Date: [String]] = [:]
+        for t in store.state.tasks + store.backlog where t.id != id && !t.done {
+            if let p = t.planned { m[cal.startOfDay(for: p), default: []].append(Rules.short(t.text)) }
+        }
+        for s in feeds.tasks { if let d = s.date { m[cal.startOfDay(for: d), default: []].append(s.course.isEmpty ? Rules.short(s.title) : s.course + " " + Rules.short(s.title)) } }
+        return m
     }
 
     /// A suggested assignment, in light text. ＋ adds it, 🕒 hides it until the day before it's due.
@@ -815,11 +884,13 @@ struct GoalsBarView: View {
                             Text(PlanDay.label(p)).font(.caption2).foregroundStyle(.secondary)
                         }
                         planMenu(t)
+                            .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
                         if !store.isInToday(t.id) {
                             Button { withAnimation(.easeInOut(duration: 0.2)) { store.pullToToday(t.id) } } label: {
                                 Image(systemName: "arrow.right.circle").font(.system(size: 12))
                             }
                             .buttonStyle(.plain).foregroundStyle(.secondary).help("Add to Today (stays here until you check it off)")
+                            .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
                         }
                         Button { store.removeLater(t.id) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
                             .buttonStyle(.plain).foregroundStyle(.tertiary)
@@ -840,9 +911,9 @@ struct GoalsBarView: View {
                     })
                 }
                 HStack(spacing: 8) {
-                    Image(systemName: "plus").font(.system(size: 12)).foregroundStyle(.tertiary)
+                    Image(systemName: "plus").font(.system(size: 11)).foregroundStyle(.tertiary)
                     TextField("Add something for later", text: $newLater)
-                        .textFieldStyle(.plain).font(.system(size: 13))
+                        .textFieldStyle(.plain).font(.system(size: 12))
                         .onSubmit {
                             let t = newLater.trimmingCharacters(in: .whitespaces)
                             if !t.isEmpty { store.addLater(t) }
@@ -881,7 +952,7 @@ struct GoalsBarView: View {
                             .overlay(Circle().stroke(Palette.stroke, lineWidth: 0.9))
                             .frame(width: 4, height: 4)
                             .contentShape(Circle().inset(by: -5))
-                            .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { ui.notePage = k }; confirmDeletePage = nil }
+                            .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { ui.notePage = k }; renamingPage = nil; confirmDeletePage = nil }
                             .help("page \(k + 1)")
                             .contextMenu {
                                 if pages.count > 1 {
@@ -924,7 +995,7 @@ struct GoalsBarView: View {
         }
     }
 
-    /// The note page background: solid underneath, tinted with the theme.
+    /// One sticky page: solid underneath so the pages behind don't show through, tinted with the theme.
     private func sheet(_ tint: Double) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .windowBackgroundColor))
@@ -985,6 +1056,7 @@ struct GoalsBarView: View {
             }
             Spacer(minLength: 4)
             planMenu(t, toLater: fromLater ? nil : { store.moveTaskToLater(t.id) }) { fromLater ? store.plan(t.id, $0) : store.planTask(t.id, $0) }
+                .opacity(hovered == t.id ? 1 : 0).allowsHitTesting(hovered == t.id)
             // ✕ on a Later item just un-schedules it (it stays in Later)
             Button { fromLater ? store.plan(t.id, nil) : store.removeTask(t.id) } label: {
                 Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
@@ -996,6 +1068,22 @@ struct GoalsBarView: View {
         .padding(.horizontal, 10)
         .modifier(TracksEditFrame(ui: ui, active: ui.editingTask == t.id))
         .onHover { over in hover(t.id, over) }
+    }
+
+    /// Return while editing: close this one, then open a new item right below it (once the old box has let go of focus,
+    /// so its "lost focus" doesn't close the new one too). Return on an empty item just closes it.
+    private func returnInRow(_ t: TaskItem) {
+        guard ui.editingTask == t.id else { return }
+        let empty = (store.state.tasks.first { $0.id == t.id }?.text ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+        finishEditing(t)
+        guard !empty, let new = store.insertBlank(after: t.id) else { return }
+        ui.pendingBlank = new
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            ui.editingTask = new
+            ui.pendingBlank = nil
+            ui.blankOpenedAt = Date()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { editFocused = true }
+        }
     }
 
     private func finishEditing(_ t: TaskItem) {
@@ -1016,10 +1104,23 @@ struct GoalsBarView: View {
                 // only an edit box while editing; clearing the text removes the item
                 TextField("", text: Binding(get: { t.text }, set: { store.renameTask(t.id, $0) }), axis: .vertical)
                     .textFieldStyle(.plain)
+                    .fixedSize(horizontal: false, vertical: true)   // full height, so the list can't squash it
                     .focused($editFocused)
                     .onAppear { editFocused = true }
-                    .onSubmit { finishEditing(t) }
-                    .onChange(of: editFocused) { if !editFocused { finishEditing(t) } }
+                    // Return = done with this one and start a new item right below it (Return on an empty one just stops)
+                    .onKeyPress(.return) { returnInRow(t); return .handled }
+                    // Tab = tuck under the item above, Shift+Tab = back out (like Notes / Docs)
+                    .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")]) { press in
+                        let out = press.modifiers.contains(.shift) || press.key == KeyEquivalent("\u{19}")
+                        withAnimation(.easeOut(duration: 0.12)) { store.setIndent(t.id, !out) }
+                        return .handled
+                    }
+                    .onSubmit { returnInRow(t) }
+                    .onChange(of: editFocused) {
+                        guard !editFocused else { return }
+                        // a just-opened line can lose focus for a beat while the old box goes away: take it back
+                        if Date().timeIntervalSince(ui.blankOpenedAt) < 0.4 { editFocused = true } else { finishEditing(t) }
+                    }
             } else {
                 // plain text: drag it to reorder, click it to edit
                 Text(t.text)
@@ -1131,10 +1232,6 @@ struct GoalsBarView: View {
                     Text("\(done.count)/\(ordered.count) done").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if !open.isEmpty && Calendar.current.component(.hour, from: Date()) >= 23 {
-                    Button("move unfinished to tomorrow") { withAnimation { store.moveUnfinishedToTomorrow() } }
-                        .buttonStyle(.plain).font(.caption).foregroundStyle(Palette.stroke)
-                }
                 if feeds.anyConnected {
                     Button { ui.showConnect.toggle() } label: { Image(systemName: "gearshape").font(.system(size: 11)) }
                         .buttonStyle(.plain).foregroundStyle(.tertiary).help("Canvas and Ed settings")
@@ -1158,11 +1255,14 @@ struct GoalsBarView: View {
                 }
                 }
                 .onPreferenceChange(RowFramesKey.self) { rowFrames = $0 }
+                // stopped typing in an item however it happened (Return, clicking away, the bar folding up): empty ones go
+                .onChange(of: ui.editingTask) { old, new in if old != nil { store.removeEmptyTasks(except: new ?? ui.pendingBlank) } }
+                .onAppear { store.removeEmptyTasks(except: ui.editingTask) }
                 HStack(spacing: 8) {
-                    Image(systemName: "plus").font(.system(size: 12)).foregroundStyle(.tertiary)
+                    Image(systemName: "plus").font(.system(size: 11)).foregroundStyle(.tertiary)
                     TextField("Add something for today", text: $newTask)
                         .focused($mainField, equals: .addToday)
-                        .textFieldStyle(.plain).font(.system(size: 13))
+                        .textFieldStyle(.plain).font(.system(size: 12))
                         .onSubmit {
                             let t = newTask.trimmingCharacters(in: .whitespaces)
                             if !t.isEmpty { store.addTask(t) }
@@ -1176,7 +1276,18 @@ struct GoalsBarView: View {
             .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fill.opacity(0.18)))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
             if !store.upcoming.isEmpty { upcomingSection }
-            progressFooter
+            VStack(alignment: .leading, spacing: 8) {
+                progressFooter
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { ui.showStats.toggle() } }
+                    .help("Tap for this week's stats")
+                if ui.showStats { StatsCard(store: store).transition(.opacity) }
+            }
+            .background(GeometryReader { geo in
+                Color.clear
+                    .onAppear { ui.statsFrame = geo.frame(in: .global) }
+                    .onChange(of: geo.frame(in: .global)) { ui.statsFrame = geo.frame(in: .global) }
+            })
         }
     }
 }
@@ -1369,10 +1480,14 @@ final class BarController {
         // Clicking inside the bar but not on the item being edited ends the edit.
         clickInside = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
-                guard let self, event.window === self.panel,
-                      self.ui.editingGoal != nil || self.ui.editingTask != nil else { return }
+                guard let self, event.window === self.panel else { return }
                 let p = event.locationInWindow
                 let pt = CGPoint(x: p.x, y: self.host.bounds.height - p.y)   // SwiftUI coords are top-down
+                // a click anywhere else in the bar closes the stats card
+                if self.ui.showStats, !self.ui.statsFrame.contains(pt) {
+                    withAnimation(.easeInOut(duration: 0.2)) { self.ui.showStats = false }
+                }
+                guard self.ui.editingGoal != nil || self.ui.editingTask != nil else { return }
                 guard !self.ui.editingFrame.insetBy(dx: -2, dy: -2).contains(pt) else { return }
                 let goal = self.ui.editingGoal, task = self.ui.editingTask
                 self.panel.makeFirstResponder(nil)   // lets the field save and close normally
@@ -1496,5 +1611,282 @@ struct CuteEye: View {
             }
         }
         .frame(width: 15, height: 11)
+    }
+}
+
+
+/// This week at a glance: focus, drifts, water, to-dos done, and what pulls you away. Opens from the hours line.
+struct StatsCard: View {
+    @ObservedObject var store: Store
+    @ObservedObject private var themeStore = ThemeStore.shared
+
+    /// Everything the card shows, worked out once.
+    private struct Numbers {
+        var today = 0, n = 1
+        var days: [DayStats] = [], last: [DayStats] = []
+        var hours: [Double] = [], lastHours: [Double] = []
+    }
+    private var numbers: Numbers {
+        let keys = Week.keys(), lastKeys = Week.keys(weeksBack: 1)
+        var x = Numbers()
+        x.n = Week.daysIn(); x.today = x.n - 1
+        x.days = keys.map { store.stats($0) }
+        x.days[x.today].water = max(x.days[x.today].water, Self.waterNow)   // glasses from before stats were kept
+        x.last = lastKeys.map { store.stats($0) }
+        let by = store.liveProgress().byDay ?? [:]   // includes the lock-in running right now
+        x.hours = keys.map { (by[$0] ?? 0) / 3600 }
+        x.lastHours = lastKeys.map { (by[$0] ?? 0) / 3600 }
+        return x
+    }
+
+    private static let letters = ["M", "T", "W", "T", "F", "S", "S"]
+    private static let dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    @State private var hoverInfo: String?   // shown up top while you hover a bar or drop
+
+    var body: some View {
+        let x = numbers
+        let hoursNow = x.hours.prefix(x.n).reduce(0, +), hoursBefore = x.lastHours.prefix(x.n).reduce(0, +)
+        let drifts = x.days.map { Double($0.drifts) }
+        let driftsNow = drifts.prefix(x.n).reduce(0, +)
+        let driftsBefore = Double(x.last.prefix(x.n).map(\.drifts).reduce(0, +))
+        let doneSum = x.days.map(\.tasksDone).reduce(0, +), totalSum = x.days.map(\.tasksTotal).reduce(0, +)
+        return VStack(alignment: .leading, spacing: 7) {
+            Text(hoverInfo ?? "this week").font(.caption2)
+                .foregroundStyle(hoverInfo == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Palette.stroke))
+                .lineLimit(1)
+            Grid(alignment: .leading, horizontalSpacing: 4, verticalSpacing: 4) {
+                GridRow {
+                    Color.clear.frame(width: 1, height: 1)
+                    ForEach(0..<7, id: \.self) { i in
+                        Text(Self.letters[i]).font(.system(size: 9, weight: i == x.today ? .bold : .regular))
+                            .foregroundStyle(i == x.today ? AnyShapeStyle(Palette.stroke) : AnyShapeStyle(.tertiary))
+                            .frame(width: 12)
+                    }
+                }
+                row("focus", x, values: x.hours, scale: max(x.hours.max() ?? 0, 0.1), tip: { Growth.hoursText($0) + " focus" }) {
+                    Text(Growth.hoursText(hoursNow))
+                    arrow(now: hoursNow, before: hoursBefore, beforeText: Growth.hoursText(hoursBefore), moreIsGood: true)
+                }
+                row("drifts", x, values: drifts, scale: max(drifts.max() ?? 0, 1), tip: { "\(Int($0)) drifts" }) {
+                    Text("\(Int(driftsNow))")
+                    arrow(now: driftsNow, before: driftsBefore, beforeText: "\(Int(driftsBefore))", moreIsGood: false)
+                }
+                let water = x.days.map { Double($0.water) }
+                row("water", x, values: water, scale: max(water.max() ?? 0, 1), tip: { "\(Int($0)) glass\(Int($0) == 1 ? "" : "es")" }, water: true) {
+                    Text("\(Int(water.reduce(0, +)))")
+                }
+                row("done", x, values: x.days.map { $0.tasksTotal > 0 ? Double($0.tasksDone) / Double($0.tasksTotal) : 0 }, scale: 1,
+                    tip: { _ in "" }, tips: x.days.map { "\($0.tasksDone) of \($0.tasksTotal) to-dos" }) {
+                    Text("\(doneSum)/\(totalSum)")
+                }
+            }
+            distractionsLine(x.days)
+            let best = Self.focusWindow(x.days + x.last), worst = Self.driftWindow(x.days + x.last)
+            if best != nil || worst != nil {
+                HStack(spacing: 5) {
+                    if let best { Text("focus best \(best)") }
+                    if best != nil, worst != nil { Text("·").foregroundStyle(.tertiary) }
+                    if let worst { Text("drift most \(worst)") }
+                }
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fill.opacity(0.18)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
+    }
+
+    /// One row: name, a pink square per day (darker = more; hover for the number), then the week's total.
+    private func row<T: View>(_ name: String, _ x: Numbers, values: [Double], scale: Double,
+                              tip: @escaping (Double) -> String, tips: [String]? = nil, water: Bool = false,
+                              @ViewBuilder total: () -> T) -> some View {
+        GridRow {
+            Text(name).font(.caption).foregroundStyle(.secondary)
+            ForEach(0..<7, id: \.self) { i in
+                Group {
+                    if water { drop(values[i] / scale, future: i > x.today) } else { bar(values[i] / scale, future: i > x.today) }
+                }
+                    .onHover { over in
+                        let info = Self.dayNames[i] + " · " + (tips?[i] ?? tip(values[i]))
+                        if over, i <= x.today { hoverInfo = info } else if hoverInfo == info { hoverInfo = nil }
+                    }
+            }
+            HStack(spacing: 3) { total() }.font(.caption).foregroundStyle(.secondary).padding(.leading, 4).fixedSize()
+        }
+    }
+
+    /// A thin column, taller for more (hover for the number).
+    private func bar(_ frac: Double, future: Bool) -> some View {
+        let f = min(1, max(0, frac))
+        return VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            Capsule()
+                .fill(future ? AnyShapeStyle(Color.primary.opacity(0.06)) : AnyShapeStyle(Palette.stroke.opacity(f > 0 ? 0.85 : 0.2)))
+                .frame(width: 5, height: future || f == 0 ? 2 : 3 + 13 * f)
+        }
+        .frame(width: 12, height: 16)
+        .contentShape(Rectangle())
+    }
+
+    /// A tiny drop per day, fuller on days you drank more.
+    private func drop(_ frac: Double, future: Bool) -> some View {
+        let f = CGFloat(min(1, max(0, frac)))
+        return ZStack {
+            Image(systemName: "drop").foregroundStyle(Palette.stroke.opacity(future ? 0.2 : 0.55))
+            Image(systemName: "drop.fill").foregroundStyle(Palette.stroke)
+                .mask(VStack(spacing: 0) { Spacer(minLength: 0); Rectangle().frame(height: 12 * f) }.frame(height: 12))
+        }
+        .font(.system(size: 10))
+        .frame(width: 12, height: 16)
+        .contentShape(Rectangle())
+    }
+
+    /// ↑/↓ against the same days last week (pink = the good direction).
+    @ViewBuilder private func arrow(now: Double, before: Double, beforeText: String, moreIsGood: Bool) -> some View {
+        if before > 0 && now != before {
+            let up = now > before
+            Text(up ? "↑" : "↓").fontWeight(.bold)
+                .foregroundStyle(up == moreIsGood ? AnyShapeStyle(Palette.stroke) : AnyShapeStyle(.tertiary))
+                .help("\(beforeText) by this point last week")
+        }
+    }
+
+    @ViewBuilder private func distractionsLine(_ days: [DayStats]) -> some View {
+        let top = Self.topDistractions(days)
+        if !top.isEmpty {
+            HStack(spacing: 5) {
+                Text("pulls").foregroundStyle(.secondary).frame(width: 40, alignment: .leading)
+                Text(top.joined(separator: "  ·  ")).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+            }
+            .font(.caption)
+            .help("what you drifted to most this week, and about how long")
+        }
+    }
+
+    static func topDistractions(_ days: [DayStats]) -> [String] {
+        var count: [String: Int] = [:], secs: [String: Double] = [:]
+        for d in days {
+            for (k, v) in d.distractions ?? [:] { count[k, default: 0] += v }
+            for (k, v) in d.distractionSecs ?? [:] { secs[k, default: 0] += v }
+        }
+        let top = count.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(3)
+        return top.map { "\($0.key) \($0.value)×" + minutes(secs[$0.key] ?? 0) }
+    }
+
+    private static func minutes(_ s: Double) -> String {
+        let m = Int(s / 60)
+        guard m >= 15 else { return "" }   // a few minutes isn't worth showing
+        return m < 60 ? " ~\(m)m" : " ~\(m / 60)h\(m % 60 > 0 ? " \(m % 60)m" : "")"
+    }
+
+    /// The 2-hour stretch you drift in most, once there's enough to go on.
+    static func driftWindow(_ days: [DayStats]) -> String? {
+        var byHour = [Int](repeating: 0, count: 24)
+        for d in days { for (h, c) in d.driftHours ?? [:] where (0..<24).contains(h) { byHour[h] += c } }
+        guard byHour.reduce(0, +) >= 15 else { return nil }
+        var best = 0, bestCount = -1
+        for h in 0..<24 {
+            let c: Int = byHour[h] + byHour[(h + 1) % 24]
+            if c > bestCount { best = h; bestCount = c }
+        }
+        return "\(ampm(best))–\(ampm((best + 2) % 24))"
+    }
+
+    /// The 2-hour stretch you're locked in and on task the most, once there's 2h+ to go on.
+    static func focusWindow(_ days: [DayStats]) -> String? {
+        var byHour = [Double](repeating: 0, count: 24)
+        for d in days { for (h, secs) in d.focusHours ?? [:] where (0..<24).contains(h) { byHour[h] += secs } }
+        guard byHour.reduce(0, +) >= 2 * 3600 else { return nil }
+        var best = 0, bestSecs = -1.0
+        for h in 0..<24 {
+            let c = byHour[h] + byHour[(h + 1) % 24]
+            if c > bestSecs { best = h; bestSecs = c }
+        }
+        return "\(ampm(best))–\(ampm((best + 2) % 24))"
+    }
+    static func ampm(_ h: Int) -> String { let x = h % 12 == 0 ? 12 : h % 12; return "\(x)\(h < 12 ? "am" : "pm")" }
+
+    private static var waterNow: Int {
+        let d = UserDefaults.standard
+        return d.double(forKey: "waterDay") == Calendar.current.startOfDay(for: Date()).timeIntervalSince1970 ? d.integer(forKey: "waterCount") : 0
+    }
+}
+
+/// "Pick a day…": a small month view. Today is outlined, the chosen day fills in, and a dot marks
+/// days that already have something (planned to-dos, Canvas due dates). Hover a dotted day to see what.
+struct MonthPicker: View {
+    var selected: Date?
+    var marks: [Date: [String]]          // start of day → what's on it
+    var pick: (Date) -> Void
+    @State private var month = Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: Date()))!
+    @State private var hoverDay: Date?
+
+    private static let letters = ["M", "T", "W", "T", "F", "S", "S"]
+    private var cal: Calendar { var c = Calendar.current; c.firstWeekday = 2; return c }
+
+    /// The month's days, padded with nils so the 1st lands under its weekday (Monday first).
+    private var cells: [Date?] {
+        let days = cal.range(of: .day, in: .month, for: month)!.count
+        let lead = (cal.component(.weekday, from: month) + 5) % 7
+        return Array(repeating: nil, count: lead) + (0..<days).map { cal.date(byAdding: .day, value: $0, to: month) }
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack {
+                arrow("chevron.left", -1)
+                Spacer()
+                Text(month.formatted(.dateTime.month(.wide).year())).font(.system(size: 12, weight: .semibold))
+                Spacer()
+                arrow("chevron.right", 1)
+            }
+            let grid = cells
+            Grid(horizontalSpacing: 2, verticalSpacing: 2) {
+                GridRow { ForEach(0..<7, id: \.self) { Text(Self.letters[$0]).font(.system(size: 9)).foregroundStyle(.tertiary).frame(width: 24) } }
+                ForEach(0..<(grid.count + 6) / 7, id: \.self) { r in
+                    GridRow {
+                        ForEach(0..<7, id: \.self) { c in
+                            let i = r * 7 + c
+                            if i < grid.count, let d = grid[i] { cell(d) } else { Color.clear.frame(width: 24, height: 24) }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .frame(width: 196)
+    }
+
+    private func arrow(_ icon: String, _ step: Int) -> some View {
+        Button { month = cal.date(byAdding: .month, value: step, to: month)! } label: {
+            Image(systemName: icon).font(.system(size: 10, weight: .semibold)).frame(width: 18, height: 18).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).foregroundStyle(Palette.stroke)
+    }
+
+    private func cell(_ d: Date) -> some View {
+        let today = Calendar.current.isDateInToday(d)
+        let past = d < Calendar.current.startOfDay(for: Date()) && !today
+        let chosen = selected.map { cal.isDate($0, inSameDayAs: d) } ?? false
+        let marked = !(marks[d]?.isEmpty ?? true)
+        return Button { pick(d) } label: {
+            ZStack {
+                if chosen { Circle().fill(Palette.stroke) }
+                else if today { Circle().stroke(Palette.stroke, lineWidth: 1.2) }
+                else if hoverDay == d { Circle().fill(Palette.fill.opacity(0.35)) }
+                Text("\(cal.component(.day, from: d))")
+                    .font(.system(size: 11, weight: today || chosen ? .semibold : .regular))
+                    .foregroundStyle(chosen ? AnyShapeStyle(Color.white) : past ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+                if marked {
+                    Circle().fill(chosen ? Color.white : Palette.stroke).frame(width: 3, height: 3).offset(y: 8)
+                }
+            }
+            .frame(width: 24, height: 24)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(past)
+        .onHover { over in if over { hoverDay = d } else if hoverDay == d { hoverDay = nil } }
     }
 }

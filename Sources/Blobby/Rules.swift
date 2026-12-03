@@ -60,8 +60,13 @@ enum Keywords {
             out += ["\(letters) \(digits)", "\(letters)\(digits)", "\(letters)-\(digits)", digits]
         }
         text = re.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: " ")
-        for w in text.components(separatedBy: CharacterSet.alphanumerics.inverted) where w.count >= 3 && !stop.contains(w) {
+        let words = text.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        for w in words where w.count >= 3 && !stop.contains(w) {
             out.append(w)
+        }
+        // two words that often get written as one: "web dev" → "webdev"
+        for (a, b) in zip(words, words.dropFirst()) where !stop.contains(a) && !stop.contains(b) && a.count + b.count >= 5 {
+            out.append(a + b)
         }
         if out.isEmpty {
             // Goal was only generic words ("exam", "homework") — use them rather than allowing nothing.
@@ -176,7 +181,10 @@ enum Rules {
         "com.apple.reminders", "com.apple.iBooksX", "com.apple.calculator", "com.apple.Dictionary", "com.apple.ActivityMonitor",
         "com.microsoft.Word", "com.microsoft.Excel", "com.microsoft.Powerpoint", "com.microsoft.onenote.mac",
         "md.obsidian", "notion.id", "us.zoom.xos", "com.microsoft.teams2", "com.cisco.webexmeetingsapp", "Cisco-Systems.Spark",
-        "com.adobe.Reader", "net.sourceforge.skim-app.skim", "com.respondus.LockDownBrowser"
+        "com.adobe.Reader", "net.sourceforge.skim-app.skim", "com.respondus.LockDownBrowser",
+        // terminals: nobody gets distracted in a terminal
+        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable", "net.kovidgoyal.kitty",
+        "org.alacritty", "co.zeit.hyper", "com.github.wez.wezterm"
     ]
     /// Class sites that are fine during exam/class/homework sessions.
     static let schoolSites = ["edstem.org", "gradescope.com", "piazza.com", "brightspace.com", "blackboard.com",
@@ -204,6 +212,55 @@ enum Rules {
         return !found.isEmpty && mine.isDisjoint(with: found)
     }
 
+    /// A PDF or a course-files link.
+    static func isDoc(_ c: Ctx) -> Bool {
+        let u = (c.url?.removingPercentEncoding ?? c.url ?? "").lowercased()
+        let t = (c.title ?? "").lowercased()
+        return u.contains(".pdf") || t.hasSuffix(".pdf") || c.path.lowercased().contains("/files/")
+    }
+    /// Class / exam / homework lock-in + a PDF (even "download (3).pdf"): fine, unless it's clearly another class's.
+    static func schoolDoc(_ c: Ctx, _ s: Session) -> Bool {
+        GoalMatch.kinds(s.goal).contains(.school) && isDoc(c) && !otherCourse(c.haystack, s)
+    }
+
+    /// What a "yes, it's for my task" sticks to for the rest of the lock-in: this exact page, file or window.
+    /// nil for inboxes, home pages and new chats: there a yes only lasts until you leave.
+    static func pageKey(_ c: Ctx) -> String? {
+        if !c.isBrowser {
+            // mail apps (the main window is the inbox) and AI apps: a yes is just for this visit
+            guard !conditionalApps.contains(c.bundleID), !aiApps.contains(c.bundleID),
+                  let t = c.title?.trimmingCharacters(in: .whitespaces), !t.isEmpty else { return nil }
+            return c.bundleID + "|" + t
+        }
+        guard let url = c.url, var comps = URLComponents(string: url) else { return nil }
+        let host = c.host ?? ""
+        let frag = comps.fragment ?? ""
+        // AI chats: just this visit (a chat that's really about your task gets read and allowed anyway)
+        if !matches(host, email), matches(host, Topics.chatSites) || matches(host, searchAndAI) { return nil }
+        if matches(host, email) {
+            // only an opened email (a long id in the link), never the inbox or a folder
+            let parts = (comps.path + "/" + frag).split(whereSeparator: { "/#?&=".contains($0) })
+            let opened = parts.contains { $0.count >= 16 && $0.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" } }
+            return opened ? host + comps.path + "#" + frag : nil
+        }
+        let general: Set<String> = ["", "/", "/new", "/home", "/feed", "/app", "/chat", "/inbox", "/explore", "/search"]
+        if general.contains(comps.path.lowercased()) && (comps.path != "/search" || comps.queryItems?.isEmpty != false) { return nil }
+        comps.fragment = nil
+        comps.queryItems = comps.queryItems?.filter { $0.name != "t" && !$0.name.hasPrefix("utm_") }
+        if comps.queryItems?.isEmpty == true { comps.queryItems = nil }
+        return host + comps.path + (comps.query.map { "?" + $0 } ?? "")
+    }
+
+    /// Meetings in the browser (Google Meet, Teams/Zoom/Webex web).
+    static let meetingHosts = ["meet.google.com", "teams.microsoft.com", "teams.live.com", "zoom.us", "webex.com", "whereby.com"]
+    static func isMeetingTab(_ url: String) -> Bool {
+        guard let u = URL(string: url), let host = u.host?.lowercased() else { return false }
+        // class recordings (zoom.us/rec/…, webex recordingservice) aren't live calls
+        let path = u.path.lowercased()
+        if path.hasPrefix("/rec/") || path.contains("recording") { return false }
+        return matches(host, meetingHosts)
+    }
+
     static func matches(_ host: String, _ list: [String]) -> Bool {
         list.contains { host == $0 || host.hasSuffix("." + $0) }
     }
@@ -220,14 +277,14 @@ enum Rules {
             if let key = limitedApps[c.bundleID] { return keywordHit ? .allowed : .limited(key: key) }
             if blockApps.contains(c.bundleID) { return .block(line: "\(c.appName)?? not during \(goal) 🙅") }
             if aiApps.contains(c.bundleID) {
-                return keywordHit ? .allowed : .warn(grace: 60, line: "is \(c.appName) for \(goal)? tap me if yes")
+                return keywordHit ? .allowed : .warn(grace: 15, line: "is \(c.appName) for \(goal)?")
             }
             if conditionalApps.contains(c.bundleID) {
-                return keywordHit ? .allowed : .warn(grace: 12, line: "📭 is this about \(goal)? tap me if yes")
+                return keywordHit ? .allowed : .warn(grace: 12, line: "📭 is this about \(goal)?")
             }
             if studyApps.contains(c.bundleID) || c.bundleID.hasPrefix("com.apple.iWork.") { return .allowed }
             // anything else (an IDE, a notes app you don't usually study in…) gets asked about
-            return keywordHit ? .allowed : .warn(grace: 20, line: "is \(c.appName) for \(goal)? tap me if yes")
+            return keywordHit ? .allowed : .warn(grace: 15, line: "is \(c.appName) for \(goal)?")
         }
 
         guard let url = c.url, !url.isEmpty, let host = c.host,
@@ -235,7 +292,8 @@ enum Rules {
         else {
             // new tab, settings, file:// with no host…
             if let url = c.url, url.hasPrefix("file://") {
-                return keywordHit ? .allowed : .warn(grace: 20, line: "is this file for \(goal)? tap me if yes")
+                if schoolDoc(c, s) { return .allowed }
+                return keywordHit ? .allowed : .warn(grace: 15, line: "is this file for \(goal)?")
             }
             return .allowed
         }
@@ -248,13 +306,14 @@ enum Rules {
         if isCareerGoal(s.goal), matches(host, interviewPrep) { return .allowed }
         if s.approvedHosts.contains(host) { return .allowed }
         if keywordHit { return .allowed }
+        if schoolDoc(c, s) { return .allowed }
         if matches(host, limitedWeb) { return .limited(key: "music") }
         if matches(host, workTools) { return .allowed }
         if matches(host, codingSites) {
             let k = GoalMatch.kinds(s.goal)
             let codingSession = !k.isDisjoint(with: [.build, .career, .learning]) && !k.contains(.school)
             if codingSession || isCareerGoal(s.goal) { return .allowed }
-            return .warn(grace: 20, line: "is \(host) for \(goal)? tap me if yes")
+            return .warn(grace: 15, line: "is \(host) for \(goal)?")
         }
         // exam / class / homework sessions: class sites are fine without having to mention the course
         // …unless the page is clearly for a *different* course than the one you're locked in on
@@ -265,16 +324,28 @@ enum Rules {
         }
         if host.contains("canvas") || host.hasSuffix("instructure.com") {
             if ["", "/", "/calendar"].contains(c.path) { return .allowed }
-            return .warn(grace: 15, line: "different class? tap me if it's for \(goal)")
+            return .warn(grace: 15, line: "different class? or is it for \(goal)?")
         }
-        if matches(host, email) { return .warn(grace: 12, line: "📭 not about \(goal)? closing soon · tap me if it is") }
-        if matches(host, video) { return .warn(grace: 15, line: "is this video for \(goal)? tap me if yes") }
-        if matches(host, searchAndAI) { return .warn(grace: 60, line: "quick search ok… tap me if this is for \(goal)") }
-        return .warn(grace: 20, line: "is \(host) for \(goal)? tap me if yes")
+        if matches(host, email) { return .warn(grace: 12, line: "📭 not about \(goal)? closing soon") }
+        if matches(host, video) { return .warn(grace: 15, line: "is this video for \(goal)?") }
+        if matches(host, searchAndAI) { return .warn(grace: 15, line: "quick search ok… is it for \(goal)?") }
+        return .warn(grace: 15, line: "is \(host) for \(goal)?")
     }
 
     /// Feed/TV-type stuff worth a "wanna lock in?" nudge when you're NOT in a session.
     static let tvApps: Set<String> = ["com.apple.TV", "com.netflix.Netflix", "tv.twitch.studio", "com.valvesoftware.steam", "com.hnc.Discord"]
+    /// A short, plain name for where you went: "shows" for anything streaming, "youtube", "discord", "gmail", or the app's name.
+    static func friendlyLabel(_ c: Ctx) -> String {
+        guard c.isBrowser, let h = c.host else { return c.appName.lowercased() }
+        let showy = ["watch", "movie", "anime", "drama", "stream", "series", "episode"]
+        if matches(h, streaming + extraBlocked) || showy.contains(where: { h.contains($0) }) { return "shows" }
+        if matches(h, video) { return "youtube" }
+        if h == "mail.google.com" { return "gmail" }
+        var parts = h.split(separator: ".").map(String.init)
+        if parts.count >= 2 { parts.removeLast() }   // drop ".com"
+        return parts.last ?? h
+    }
+
     static func distractionLabel(_ c: Ctx) -> String? {
         if c.isBrowser {
             guard let host = c.host else { return nil }
@@ -377,6 +448,14 @@ enum SelfTest {
         // Canvas / Ed parsing (sample payloads shaped like the real APIs)
         func j(_ t: String) -> Any { try! JSONSerialization.jsonObject(with: Data(t.utf8)) }
         func check(_ name: String, _ ok: Bool) { if !ok { fails += 1 }; print(ok ? "  ok  " : "  FAIL", name) }
+        check("closed-for-later names", GoalsBarView.laterTitle(LaterItem(url: "https://www.linkedin.com/notifications/", title: "")) == "LinkedIn"
+              && GoalsBarView.laterTitle(LaterItem(url: "https://example.com/tv/x", title: "Watch Episode 3 Online Free | ShowSite")) == "ShowSite"
+              && GoalsBarView.laterTitle(LaterItem(url: "https://news.ycombinator.com/item", title: "Hacker News")) == "Ycombinator")
+        var fd = DayStats(); fd.focusHours = [14: 3600, 15: 3000, 21: 900]
+        check("focus best window", StatsCard.focusWindow([fd]) == "2pm–4pm" && StatsCard.focusWindow([DayStats()]) == nil)
+        check("meeting tabs", Rules.isMeetingTab("https://meet.google.com/abc-defg-hij") && Rules.isMeetingTab("https://us02web.zoom.us/wc/123")
+              && Rules.isMeetingTab("https://teams.microsoft.com/v2/") && !Rules.isMeetingTab("https://www.google.com/search?q=meet")
+              && !Rules.isMeetingTab("https://school.zoom.us/rec/play/abc") && !Rules.isMeetingTab("https://x.webex.com/recordingservice/sites/x/recording/1"))
         let fixedNow = ISO.parse("2026-11-28T18:00:00Z")!
         let names = [42: "BIO 2100"]
         let todo = CanvasAPI.parseTodo(j(#"[{"type":"submitting","course_id":42,"html_url":"https://canvas.example.edu/courses/42/assignments/7","assignment":{"id":7,"name":"Homework 6","due_at":"2026-12-01T04:59:00Z","html_url":"https://canvas.example.edu/x"}}]"#), names, now: fixedNow)
@@ -492,6 +571,47 @@ enum SelfTest {
             }
             let order = Store.doneLast([item("a"), item("a2", done: true, sub: true), item("a1", sub: true), item("b", done: true), item("b1", sub: true), item("c")]).map(\.text)
             check("today order: done sub-item stays under its item, done items sink with theirs", order == ["a", "a1", "a2", "c", "b", "b1"])
+        }
+        do {
+            let words = Topics.contextWords(goal: "statistics exam prep", titles: [:])
+            let chat = String(repeating: "Let X ~ Binomial(n, p). Find E[X] and the pmf, then use the cdf to get P(X <= 3). ", count: 5)
+            check("statistics chat about binomial/pmf counts as on task", Topics.read(chat, keywords: ["statistics"], context: words) == .onTask)
+        }
+        check("two words written as one: web dev → webdev", Keywords.extract("web dev project").contains("webdev"))
+        do {
+            func key(_ u: String, _ t: String = "x") -> String? { Rules.pageKey(web(u, t)) }
+            check("a yes sticks to that page: one email, a pdf, a video",
+                  key("https://mail.google.com/mail/u/0/#inbox/FMfcgzQXJWbcdTnqLpxk") != nil
+                  && key("file:///Users/x/Downloads/download%20(3).pdf") != nil
+                  && key("https://www.youtube.com/watch?v=abc&t=42") == key("https://www.youtube.com/watch?v=abc"))
+            check("…but never the inbox, a home page or a new chat",
+                  key("https://mail.google.com/mail/u/0/#inbox") == nil && key("https://mail.google.com/mail/u/0/#sent") == nil
+                  && key("https://outlook.office.com/mail/") == nil && key("https://chatgpt.com/") == nil
+                  && key("https://claude.ai/new") == nil && key("https://www.youtube.com/") == nil)
+            check("…and AI chats are always just this visit",
+                  key("https://chatgpt.com/c/6750a1b2-1234") == nil && key("https://claude.ai/chat/abc-123") == nil
+                  && Rules.pageKey(Ctx(bundleID: "com.anthropic.claudefordesktop", appName: "Claude", url: nil, title: "Some chat", isBrowser: false)) == nil)
+            check("…and two different emails are different pages",
+                  key("https://mail.google.com/mail/u/0/#inbox/FMfcgzQXJWbcdTnqLpxk") != key("https://mail.google.com/mail/u/0/#inbox/FMfcgzQXKkkkdTnqLpzz"))
+            check("school lock-in: any pdf is fine, even a badly named one; non-school still asks",
+                  Rules.classify(web("file:///Users/x/Downloads/download%20(3).pdf", "download (3).pdf"), session: s).kind == "allowed"
+                  && Rules.classify(web("https://some-prof-site.org/notes/week4.pdf", "week4.pdf"), session: s).kind == "allowed"
+                  && Rules.classify(web("https://some-prof-site.org/notes/week4.pdf", "week4.pdf"), session: interview).kind == "warn")
+        }
+        check("terminals are never asked about",
+              Rules.classify(Ctx(bundleID: "com.apple.Terminal", appName: "Terminal", url: nil, title: "zsh", isBrowser: false), session: s).kind == "allowed"
+              && Rules.classify(Ctx(bundleID: "com.googlecode.iterm2", appName: "iTerm2", url: nil, title: "zsh", isBrowser: false), session: s).kind == "allowed")
+        check("stats names: streaming → shows, youtube, discord, gmail",
+              Rules.friendlyLabel(web("https://www.watchsomeshow.com/ep/3", "Ep 3")) == "shows"
+              && Rules.friendlyLabel(web("https://www.netflix.com/browse", "Netflix")) == "shows"
+              && Rules.friendlyLabel(web("https://www.youtube.com/watch?v=1", "x")) == "youtube"
+              && Rules.friendlyLabel(web("https://discord.com/channels/1", "Discord")) == "discord"
+              && Rules.friendlyLabel(web("https://mail.google.com/mail/u/0", "Inbox")) == "gmail")
+        do {
+            var a = DayStats(); a.driftHours = [22: 6, 23: 5, 14: 2]
+            var b = DayStats(); b.driftHours = [9: 3]
+            check("stats: most drifts 10pm–12am", StatsCard.driftWindow([a, b]) == "10pm–12am")
+            check("stats: too few drifts → no guess", StatsCard.driftWindow([b]) == nil)
         }
         check("non-school session: ed still asks", Rules.classify(web("https://edstem.org/us/courses/1", "Ed"), session: interview).kind == "warn")
         check("github: asks during exam prep, fine for a coding session",
