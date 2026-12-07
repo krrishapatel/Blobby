@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var hotKey: HotKey?
     var loginMenuItem: NSMenuItem!
     var cornerMenuItem: NSMenuItem!
+    var tuckMenuItem: NSMenuItem!
     var themeItems: [Theme: NSMenuItem] = [:]
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -41,8 +42,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         status.button?.image = NSImage(systemSymbolName: "drop.fill", accessibilityDescription: "Blobby")
         let menu = NSMenu()
         menu.addItem(item("Lock in…  (⌃⌥B)", #selector(lockIn), ""))
-        menu.addItem(item("Show / hide goals bar", #selector(toggleBar), "b"))
-        menu.addItem(item("Move bar back to the right", #selector(resetBar), ""))
+        menu.addItem(item("Show / hide Blobby", #selector(toggleBar), "b"))
+        menu.addItem(item("Reset Blobby's position", #selector(resetBar), ""))
+        tuckMenuItem = item("Shrink to a triangle", #selector(toggleTuck), "")
+        menu.addItem(tuckMenuItem)
         menu.addItem(.separator())
         let themeMenu = NSMenu()
         for t in Theme.allCases {
@@ -54,7 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let themeRoot = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
         themeRoot.submenu = themeMenu
         menu.addItem(themeRoot)
-        cornerMenuItem = item("Keep blob in corner while locked in", #selector(toggleCorner), "")
+        cornerMenuItem = item("Keep Blobby in the corner while locked in", #selector(toggleCorner), "")
         menu.addItem(cornerMenuItem)
         loginMenuItem = item("Open at login", #selector(toggleLogin), "")
         menu.addItem(loginMenuItem)
@@ -102,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc func openShortcuts() { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Shortcuts.app")) }
     @objc func toggleBar() { bar.toggle() }
+    @objc func toggleTuck() { BarController.tuckOn.toggle() }
     @objc func resetBar() { bar.placeRight(); bar.show() }
     @objc func quit() { NSApp.terminate(nil) }
 
@@ -127,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         loginMenuItem.state = LoginItem.isOn ? .on : .off
         cornerMenuItem.state = BlobController.staysInCorner ? .on : .off
+        tuckMenuItem.state = BarController.tuckOn ? .on : .off
         for (t, i) in themeItems { i.state = ThemeStore.shared.theme == t ? .on : .off }
         // re-check in case you just made the Shortcuts
         FocusSync.checkInstalled { [weak self] ok in self?.store.focusShortcutsMissing = !ok }

@@ -70,8 +70,10 @@ final class Engine {
             MainActor.assumeIsolated { self?.tick() }
         }
         if let s = store.state.session {
-            if s.keywords.isEmpty { store.state.session?.keywords = Keywords.extract(s.goal) }
-            if s.contextWords == nil { store.state.session?.contextWords = Topics.contextWords(goal: s.goal, titles: courseTitles?() ?? [:]) }
+            let kw = Keywords.extract(s.goal)   // picks up new matching after an update ("web dev" → "webdev")
+            if s.keywords.isEmpty || !Set(kw).isSubset(of: s.keywords) { store.state.session?.keywords = Array(Set(s.keywords + kw)).sorted() }
+            let fresh = Topics.contextWords(goal: s.goal, titles: courseTitles?() ?? [:])   // picks up new subject words after an update
+            if (s.contextWords ?? []).count < fresh.count { store.state.session?.contextWords = fresh }
             if !s.isPaused {
                 blob.showHome()
                 FocusSync.turnOn()
@@ -90,6 +92,7 @@ final class Engine {
         blob.showHome()
         if let g = GoalMatch.pick(store.goals, for: goal) {
             blob.say(.happy, "locked in on \(Rules.short(goal)) ✨ \(g.reminder)", for: 5)
+            lastReminder = Date()
         } else {
             blob.say(.happy, "locked in on \(Rules.short(goal)) ✨ I'm watching 👀", for: 3.5)
         }
@@ -98,13 +101,15 @@ final class Engine {
     func endSession() {
         SidePanel.release()
         flushAway()
+        closeDrift()
+        flushFocus()
         var unlocked: String?
         // early = timer still had time left (or no timer and under 25 min)
         var early = false
         if let s = store.state.session {
             let now = s.pausedAt ?? Date()
             early = s.end.map { now < $0 } ?? (s.focusedSeconds() < 25 * 60)
-            unlocked = store.recordFocus(s.focusedSeconds())
+            unlocked = store.recordFocus(s.focusedSeconds(), now: s.pausedAt ?? Date())   // paused: counts on the day it was paused
         }
         blob.model.accessory = store.accessory
         store.endSession()
@@ -120,9 +125,64 @@ final class Engine {
         }
     }
 
-    // FaceTime call → pause the timer; call over → resume (only if Blobby did the pausing)
+    // On a call (Zoom, Teams, Meet, Webex, FaceTime): Blobby goes quiet. Lock-in timer pauses; nudges wait till after.
+    private(set) var inMeeting = false
     private var callSeconds = 0
     private var noCallSeconds = 0
+    private var meetingTab = false
+    private var tabScanAt = Date.distantPast
+    private var tabScanBusy = false
+
+    private func meetingCheck() {
+        var onCall = false
+        if CallDetect.micInUse() {
+            if CallDetect.callAppOpen() { onCall = true } else {
+                scanMeetingTabs()
+                onCall = meetingTab
+            }
+        } else { meetingTab = false }
+        if onCall { callSeconds += 1; noCallSeconds = 0 } else { noCallSeconds += 1; callSeconds = 0 }
+        if !inMeeting, callSeconds >= 3 {
+            inMeeting = true
+            // anything already on screen goes away
+            if blob.mode == .peeking || blob.mode == .talking {
+                if store.state.session == nil { blob.hide() } else { blob.goHome() }
+            }
+        } else if inMeeting, noCallSeconds >= 10 {
+            inMeeting = false
+        }
+    }
+
+    /// Mic is on but no call app: is a Meet/Teams/Zoom tab open? (every 5s)
+    private func scanMeetingTabs() {
+        guard !tabScanBusy, Date().timeIntervalSince(tabScanAt) >= 5 else { return }
+        tabScanBusy = true; tabScanAt = Date()
+        var pending = 2, found = false
+        for b in [BrowserBridge.chrome, BrowserBridge.safari] {
+            bridge.allTabs(b) { [weak self] tabs in
+                guard let self else { return }
+                if tabs.contains(where: { Rules.isMeetingTab($0.url) }) { found = true }
+                pending -= 1
+                if pending == 0 { self.meetingTab = found; self.tabScanBusy = false }
+            }
+        }
+    }
+
+    private func callPauseCheck(_ s: Session) {
+        if !s.isPaused && inMeeting {
+            store.pause()
+            store.state.session?.autoPaused = true
+            FocusSync.turnOff()
+            resetTracking()
+        } else if s.isPaused && s.autoPaused == true && !inMeeting {
+            store.resume()
+            FocusSync.turnOn()
+            resetTracking()
+            blob.showHome()
+            blob.say(.happy, "call's over, timer's back on 💪", for: 3)
+        }
+    }
+
     /// "halfway there" right when the timer hits half (pauses don't count), checked every second.
     private func halfwayCheck(_ s: Session) {
         guard s.saidHalfway != true, let end = s.end, !acting, !blob.isPeeking else { return }
@@ -134,25 +194,6 @@ final class Engine {
         guard left > planned / 2 - 120 else { return }
         lastCheer = Date()
         blob.say(.happy, "halfway there!! 🎉", for: 4)
-    }
-
-    private func faceTimeCallCheck(_ s: Session) {
-        let faceTimeOpen = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.FaceTime").isEmpty
-        let onCall = faceTimeOpen && CallDetect.micInUse()
-        if onCall { callSeconds += 1; noCallSeconds = 0 } else { noCallSeconds += 1; callSeconds = 0 }
-        if !s.isPaused && callSeconds >= 3 {
-            store.pause()
-            store.state.session?.autoPaused = true
-            FocusSync.turnOff()
-            resetTracking()
-            blob.say(.calm, "on a call 📞 paused your timer", for: 3)
-        } else if s.isPaused && s.autoPaused == true && noCallSeconds >= 5 {
-            store.resume()
-            FocusSync.turnOn()
-            resetTracking()
-            blob.showHome()
-            blob.say(.happy, "call's over, timer's back on 💪", for: 3)
-        }
     }
 
     /// Your own pauses in the last hour (call auto-pauses don't count).
@@ -193,7 +234,28 @@ final class Engine {
         blob.say(.happy, "ok, \(minutes) more min 💪", for: 2.5)
     }
 
+    /// The off-task place you're on right now (for "time lost" on the stats card).
+    private var driftOpen: (label: String, hour: Int, since: Date)?
+    private var focusBuf: [Int: Double] = [:]   // saved once a minute, not every second
+    private func flushFocus() {
+        guard !focusBuf.isEmpty else { return }
+        let buf = focusBuf; focusBuf = [:]
+        store.bumpStats { d in
+            var f = d.focusHours ?? [:]
+            for (h, secs) in buf { f[h, default: 0] += secs }
+            d.focusHours = f
+        }
+    }
+    private func closeDrift(_ now: Date = Date()) {
+        guard let d = driftOpen else { return }
+        driftOpen = nil
+        let secs = min(now.timeIntervalSince(d.since), 30 * 60)   // walked away and left it open: cap it
+        guard secs > 0 else { return }
+        store.bumpStats(d.since) { var m = $0.distractionSecs ?? [:]; m[d.label, default: 0] += secs; $0.distractionSecs = m }
+    }
+
     private func resetTracking() {
+        closeDrift()
         funSince = nil; lastNudge = Date()
         hostID = ""; peekedID = nil; pendingApproval = nil
         switches = []; offenses = []; usage = [:]
@@ -219,13 +281,17 @@ final class Engine {
     private func tick() {
         if Self.debug, store.state.session != nil { NSLog("blobby tick acting=\(acting) querying=\(querying) sideBusy=\(sideBusy)") }
         newDayCleanup()
+        meetingCheck()
+        store.noteTodayTasks()   // "3 of 8 done" for the stats card (only writes when it changed)
         store.pullScheduledLater()
-        morningCheck()
-        announceScheduled()
-        eveningCheck()
-        waterCheck()
-        guard let s = store.state.session else { watchWhileNotLockedIn(); return }
-        faceTimeCallCheck(s)
+        if !inMeeting {   // on a call: these just wait till it's over
+            morningCheck()
+            announceScheduled()
+            eveningCheck()
+            waterCheck()
+        }
+        guard let s = store.state.session else { if !inMeeting { watchWhileNotLockedIn() }; return }
+        callPauseCheck(s)
         guard let s = store.state.session, !s.isPaused else { return }   // paused: nothing gets blocked, timer is frozen
         halfwayCheck(s)
 
@@ -233,10 +299,19 @@ final class Engine {
         if s.isTimeUp, !s.timeUpAsked {
             store.state.session?.timeUpAsked = true
             NSSound(named: "Glass")?.play()
-            blob.cheer("time's up!! 🎉 keep going? tap me", hold: nil)
+            blob.cheer("time's up!! 🎉 keep going?", hold: 10)   // ignored → back to the corner after 10s
             onTimeUp?()
             return
         }
+        // Time's up and you didn't add more: nothing gets blocked while you decide, and once the bubble's gone (10s) it counts as done.
+        if s.isTimeUp {
+            if let end = s.end, Date().timeIntervalSince(end) >= 11 { endSession() }
+            return
+        }
+
+        // on task this second (not drifting, not away): counts toward "focus best 2pm–4pm"
+        if driftOpen == nil, !idleOut { focusBuf[Calendar.current.component(.hour, from: Date()), default: 0] += 1 }
+        if focusBuf.values.reduce(0, +) >= 60 { flushFocus() }
 
         sideTick += 1
         if sideTick % 5 == 0 { closeBlockedAppsInBackground(s); sideCheck(s) }
@@ -295,6 +370,7 @@ final class Engine {
         let id = ctx.bundleID + "|" + (ctx.host ?? "")
 
         if id != hostID {
+            closeDrift(now)
             hostID = id; since = now; peekedID = nil; pendingApproval = nil
             visitApproved = nil   // came back later → ask again (could be for something else this time)
             offTopicSince = nil
@@ -302,6 +378,13 @@ final class Engine {
             if case .allowed = Rules.classify(ctx, session: s) {} else if !(Rules.callApps.contains(ctx.bundleID) && CallDetect.micInUse()) {
                 store.state.session?.stats.drifts = (store.state.session?.stats.drifts ?? 0) + 1
                 driftCounted = id
+                let label = Rules.friendlyLabel(ctx), hour = Calendar.current.component(.hour, from: now)
+                store.bumpStats(now) {
+                    $0.drifts += 1
+                    var m = $0.distractions ?? [:]; m[label, default: 0] += 1; $0.distractions = m
+                    var h = $0.driftHours ?? [:]; h[hour, default: 0] += 1; $0.driftHours = h
+                }
+                driftOpen = (label, hour, now)
             } else { driftCounted = nil }
             if blob.isPeeking, !(waterAsking && blob.model.bubble?.contains("💧") == true) { blob.goHome() }   // you left on your own 💗
         }
@@ -311,7 +394,7 @@ final class Engine {
         if switches.count >= 10, now.timeIntervalSince(lastThrash) > 180 {
             lastThrash = now; switches.removeAll()
             bump("tab hopping")
-            blob.sitCenter(.grumpy, "sooo much tab hopping 😵‍💫 pick ONE thing for \(Rules.short(s.goal))", for: 6)
+            blob.sitCenter(.grumpy, "sooo much tab hopping 😵‍💫 pick ONE thing for \(Rules.short(s.goal))", for: 5)
             return
         }
 
@@ -323,6 +406,10 @@ final class Engine {
         }
         if Self.debug { NSLog("blobby eval \(ctx.bundleID) host=\(ctx.host ?? "-") verdict=\(Rules.classify(ctx, session: s).kind) t=\(Int(t))") }
         if visitApproved == id { return }   // okayed for this visit
+        if let k = Rules.pageKey(ctx), s.approvedPages?.contains(k) == true {   // okayed this exact page earlier in the lock-in
+            if peekedID == id { peekedID = nil; pendingApproval = nil; blob.goHome() }
+            return
+        }
         if handleChat(ctx, s, id: id, pid: pid, now: now) { return }
         switch Rules.classify(ctx, session: s) {
         case .allowed:
@@ -470,7 +557,7 @@ final class Engine {
                 offTopicSince = now
                 peekedID = id
                 pendingApproval = host
-                blob.peek(.curious, (word.isEmpty ? "that chat isn't about" : "that chat's about \(word), not") + " \(Rules.short(s.goal)) 👀 tap me if it is", clickable: true)
+                blob.peek(.curious, (word.isEmpty ? "that chat isn't about" : "that chat's about \(word), not") + " \(Rules.short(s.goal)) 👀", clickable: true)
             } else if now.timeIntervalSince(offTopicSince!) >= 15 {
                 offTopicSince = nil
                 act(ctx, pid: pid, after: nil)
@@ -503,7 +590,7 @@ final class Engine {
             if ctx.isBrowser {
                 self.bridge.closeTab(ctx.bundleID, ifHost: ctx.host) { closed in
                     guard closed, let url = ctx.url, self.store.state.session != nil else { return }
-                    self.store.state.later.insert(LaterItem(url: url, title: ctx.title ?? url), at: 0)
+                    self.store.state.later.insert(LaterItem(url: url, title: (ctx.title ?? "").isEmpty ? url : ctx.title!), at: 0)
                     if self.store.state.later.count > 50 { self.store.state.later.removeLast() }
                 }
             } else if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
@@ -519,8 +606,8 @@ final class Engine {
             self.peekedID = nil
             let goal = GoalMatch.pick(self.store.goals, for: self.store.state.session?.goal)
             if strikes >= 3 {
-                self.blob.sitCenter(.grumpy, "that's \(strikes) in 10 min… 😤 " + (goal?.reminder ?? "I'm sitting right here"), for: 15)
-            } else if strikes == 2, let goal {
+                self.blob.sitCenter(.grumpy, "that's \(strikes) in 10 min 😤 " + Self.lockInLines.randomElement()!, for: 5)
+            } else if strikes == 2, let goal, self.reminderDue() {
                 self.blob.say(.calm, goal.reminder, for: 5)
             } else if let line {
                 self.blob.say(.calm, line, for: 2.5)
@@ -532,12 +619,20 @@ final class Engine {
         })
     }
 
+    /// "remember why: …" shows at most once an hour (lock-in start counts).
+    private var lastReminder = Date.distantPast
+    private func reminderDue() -> Bool {
+        guard Date().timeIntervalSince(lastReminder) >= 3600 else { return false }
+        lastReminder = Date()
+        return true
+    }
+
     /// On track and the blob is just chilling → occasionally say something nice.
     private func maybeCheer(_ s: Session, now: Date) {
         if now.timeIntervalSince(lastCheer) >= Self.cheerEvery {
             lastCheer = now
             // every so often, a goal instead of a generic cheer
-            if let g = GoalMatch.pick(store.goals, for: s.goal), Int.random(in: 0..<3) == 0 {
+            if let g = GoalMatch.pick(store.goals, for: s.goal), Int.random(in: 0..<3) == 0, reminderDue() {
                 blob.say(.happy, g.reminder, for: 5)
             } else {
                 blob.say(.happy, Self.cheers.randomElement()!, for: 4)
@@ -550,7 +645,7 @@ final class Engine {
     private func morningCheck() {
         let cal = Calendar.current
         let now = Date()
-        let dayKey = cal.startOfDay(for: now).timeIntervalSince1970
+        let dayKey = Calendar.current.startOfDay(for: now).timeIntervalSince1970
         let d = UserDefaults.standard
         guard d.double(forKey: "morningStartedDay") != dayKey, cal.component(.hour, from: now) >= 5 else { return }
         if store.goals.isEmpty { d.set(dayKey, forKey: "morningStartedDay"); d.set(dayKey, forKey: "morningDoneDay"); return }
@@ -575,7 +670,7 @@ final class Engine {
     private func eveningCheck() {
         let cal = Calendar.current
         let now = Date()
-        let dayKey = cal.startOfDay(for: now).timeIntervalSince1970
+        let dayKey = Calendar.current.startOfDay(for: now).timeIntervalSince1970
         let d = UserDefaults.standard
         guard d.double(forKey: "eveningDay") != dayKey, cal.component(.hour, from: now) >= 21, !acting else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
@@ -631,18 +726,18 @@ final class Engine {
 
     private func announceScheduled() {
         let cal = Calendar.current
-        let dayKey = cal.startOfDay(for: Date()).timeIntervalSince1970
+        let dayKey = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
         guard UserDefaults.standard.double(forKey: "announcedDay") != dayKey, !acting else { return }
         // let the morning check-in finish first (if it's happening today)
         if UserDefaults.standard.double(forKey: "morningStartedDay") == dayKey,
            UserDefaults.standard.double(forKey: "morningDoneDay") != dayKey { return }
-        let due = store.state.tasks.filter { t in !t.done && t.planned.map { cal.isDateInToday($0) } == true }
+        let due = store.state.tasks.filter { t in !t.done && t.planned.map { Calendar.current.isDateInToday($0) } == true }
         UserDefaults.standard.set(dayKey, forKey: "announcedDay")
         guard !due.isEmpty else { return }
         let list = due.prefix(2).map { Rules.short($0.text) }.joined(separator: " + ")
         let more = due.count > 2 ? " (+\(due.count - 2) more)" : ""
         if store.state.session == nil {
-            blob.nudge("today: \(list)\(more) 💗 tap me", for: 60)
+            blob.nudge("today: \(list)\(more) 💗", for: 60)
         } else {
             blob.say(.happy, "today: \(list)\(more) 💗", for: 15)
         }
@@ -667,11 +762,17 @@ final class Engine {
         }
     }
 
+    private var funLabels: [String] = []
     private func noteDistraction(_ ctx: Ctx) {
         guard store.state.session == nil, let label = Rules.distractionLabel(ctx) else { return }
         let now = Date()
         // a short break (< 2 min) doesn't reset the clock
-        if funSince == nil || now.timeIntervalSince(funLastSeen) > 120 { funSince = now; funLabel = label }
+        if funSince == nil || now.timeIntervalSince(funLastSeen) > 120 { funSince = now; funLabels = [] }
+        // everything this stretch went to, the one you're on now last
+        let name = Rules.friendlyLabel(ctx)
+        _ = label
+        funLabels.removeAll { $0 == name }; funLabels.append(name)
+        funLabel = funLabels.suffix(2).joined(separator: " + ")
         funLastSeen = now
         guard let since = funSince else { return }
         let spent = now.timeIntervalSince(since)
@@ -679,15 +780,19 @@ final class Engine {
         lastNudge = now
         let today = store.todayTasks.first { !$0.done }?.text
         let later = (store.laterDue().first ?? store.backlog.first)?.text
-        let ask = today.map { "lock in on \(Rules.short($0))? tap me" }
-            ?? later.map { "nothing on today, wanna pull in \(Rules.short($0))? tap me" }
-            ?? "wanna lock in? tap me"
-        blob.nudge("\(Int(spent / 60)) min on \(funLabel) 👀 " + ask)
+        let ask = today.map { "lock in on \(Rules.short($0))?" }
+            ?? later.map { "nothing on today, wanna pull in \(Rules.short($0))?" }
+            ?? "wanna lock in?"
+        blob.nudge("\(Int(spent / 60)) min on \(funLabel) 👀 " + ask, for: 12)
     }
 
     /// About once an hour while you're on the Mac: a little "drink water" from the blob.
     private var lastWater = Date()
+    private var waterSeen = Date()   // last time you were actually at the Mac
     private static let waterEvery: TimeInterval = 60 * 60
+    /// 3+ drifts in 10 min: no gentle reminders, just get back to it.
+    private static let lockInLines = ["lock tf in", "LOCK IN. now.", "stop it. lock tf in", "nope. back to work. lock in",
+                                      "I'm not playing. lock tf in", "seriously?? lock in"]
     private static let waterLines = ["sip of water? 💧", "hydration check 💧", "drink some water pls 💧",
                                      "water break 💧", "your brain wants water 💧"]
     private var waterAsking = false
@@ -702,18 +807,29 @@ final class Engine {
         let n = waterToday + 1          // read before stamping the day, so a new day starts at 1
         d.set(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970, forKey: "waterDay")
         d.set(n, forKey: "waterCount")
+        store.bumpStats { $0.water = n }
+    }
+
+    /// Screen locked or asleep.
+    private static func screenOn() -> Bool {
+        if CGDisplayIsAsleep(CGMainDisplayID()) != 0 { return false }
+        let info = CGSessionCopyCurrentDictionary() as? [String: Any]
+        return info?["CGSSessionScreenIsLocked"] as? Bool != true
     }
 
     private func waterCheck() {
         let now = Date()
-        guard now.timeIntervalSince(lastWater) >= Self.waterEvery, !acting, blob.mode == .home || blob.mode == .hidden else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
-        guard idle < 60 else { return }   // only when you're actually here
+        let here = idle < 60 && Self.screenOn()
+        // the hour only counts time you're at the Mac: asleep overnight / away 5+ min → start the hour over when you're back
+        if now.timeIntervalSince(waterSeen) > 300 { lastWater = now }
+        if here { waterSeen = now }
+        guard here, now.timeIntervalSince(lastWater) >= Self.waterEvery, !acting, blob.mode == .home || blob.mode == .hidden else { return }
         lastWater = now
         waterAsking = true
-        blob.peek(.happy, Self.waterLines.randomElement()! + " tap me once you drink", clickable: true)
-        // no tap for 4 min: let it go (and tuck the blob away again if you're not locked in)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 240) { [weak self] in
+        blob.peek(.happy, Self.waterLines.randomElement()!, clickable: true)
+        // no tap for 2.5 min: let it go (and tuck the blob away again if you're not locked in)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 150) { [weak self] in
             guard let self, self.waterAsking else { return }
             self.waterAsking = false
             if self.blob.model.bubble?.contains("💧") == true {
@@ -764,7 +880,7 @@ final class Engine {
             } else if self.panelWarnedAt == nil {
                 self.panelWarnedAt = Date()
                 self.pendingApproval = "gemini-panel"
-                self.blob.peek(.curious, "that gemini chat isn't about \(Rules.short(s.goal)) 👀 tap me if it is", clickable: true)
+                self.blob.peek(.curious, "that gemini chat isn't about \(Rules.short(s.goal)) 👀", clickable: true)
             }
         }
     }
@@ -793,10 +909,22 @@ final class Engine {
             pendingApproval = nil
             blob.say(.happy, "ok, this time 🫡", for: 2)
         } else if pendingApproval != nil, blob.isPeeking {
-            visitApproved = hostID   // just this visit
+            visitApproved = hostID   // this visit…
+            // …and this exact page / file / window for the rest of the lock-in (not inboxes or home pages)
+            if let c = lastCtx, let k = Rules.pageKey(c), store.state.session?.approvedPages?.contains(k) != true {
+                store.state.session?.approvedPages = (store.state.session?.approvedPages ?? []) + [k]
+            }
             if driftCounted == hostID, let n = store.state.session?.stats.drifts, n > 0 {   // you said it's for your task: not a drift
                 store.state.session?.stats.drifts = n - 1
                 driftCounted = nil
+                if let d = driftOpen {
+                    store.bumpStats(d.since) {
+                        $0.drifts = max(0, $0.drifts - 1)
+                        var m = $0.distractions ?? [:]; m[d.label] = max(0, (m[d.label] ?? 1) - 1); if m[d.label] == 0 { m[d.label] = nil }; $0.distractions = m
+                        var h = $0.driftHours ?? [:]; h[d.hour] = max(0, (h[d.hour] ?? 1) - 1); $0.driftHours = h
+                    }
+                    driftOpen = nil
+                }
             }
             pendingApproval = nil
             peekedID = nil

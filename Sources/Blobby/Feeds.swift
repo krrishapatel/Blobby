@@ -271,6 +271,8 @@ final class Feeds: ObservableObject {
     @Published private(set) var canvasBase: String
     @Published private var dismissed: Set<String>
     @Published private var snoozed: [String: Date]
+    /// Suggestions that have been put on Today at some point (not @Published: updated while views read upNext).
+    private var added: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "addedSuggestions") ?? [])
 
     private var timer: Timer?
     private let defaults = UserDefaults.standard
@@ -298,8 +300,14 @@ final class Feeds: ObservableObject {
     /// Tasks not dismissed and not already on the Today list.
     func upNext(excluding today: [TaskItem]) -> [Suggestion] {
         let have = Set(today.map { $0.text.lowercased() })
+        // Once something's been on Today, deleting it there shouldn't bring it back here.
+        let newlyAdded = tasks.filter { have.contains($0.todayText.lowercased()) && !added.contains($0.id) }.map(\.id)
+        if !newlyAdded.isEmpty {
+            added.formUnion(newlyAdded)
+            defaults.set(Array(added), forKey: "addedSuggestions")
+        }
         let now = Date()
-        return tasks.filter { !dismissed.contains($0.id) && !have.contains($0.todayText.lowercased()) && (snoozed[$0.id] ?? .distantPast) <= now }
+        return tasks.filter { !dismissed.contains($0.id) && !added.contains($0.id) && !have.contains($0.todayText.lowercased()) && (snoozed[$0.id] ?? .distantPast) <= now }
             .sorted {
                 if $0.overdue != $1.overdue { return $0.overdue }
                 return ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture)

@@ -54,6 +54,15 @@ final class BrowserBridge {
     }
 
     func activeTab(_ id: String, done: @escaping (TabInfo) -> Void) {
+        if id == Self.chrome, let pid = ChromeAE.pid() {
+            queue.async {
+                let (url, e) = ChromeAE.get("URL ", pid: pid)
+                let title = url == nil ? nil : ChromeAE.get("pnam", pid: pid).value
+                let info = TabInfo(url: url, title: title, denied: e == -1743)
+                DispatchQueue.main.async { done(info) }
+            }
+            return
+        }
         let src = Self.readScript(id)
         queue.async {
             let r = Self.run(src)
@@ -69,6 +78,16 @@ final class BrowserBridge {
     /// Needs "Allow JavaScript from Apple Events" turned on in the browser; `blocked` = it's off.
     func pageText(_ id: String, done: @escaping (_ text: String?, _ blocked: Bool) -> Void) {
         let js = "(document.body && document.body.innerText || '').slice(-3000)"
+        if id == Self.chrome, let pid = ChromeAE.pid() {
+            queue.async {
+                let r = ChromeAE.send("CrSu", "ExJa", pid: pid, direct: ChromeAE.frontTab, params: ["JvSc": NSAppleEventDescriptor(string: js)])
+                let msg = (r.message ?? "").lowercased()
+                let blocked = r.error != nil && (msg.contains("javascript") || msg.contains("apple events"))
+                let text = r.error == nil ? r.value?.stringValue : nil
+                DispatchQueue.main.async { done(text, blocked) }
+            }
+            return
+        }
         let src = id == Self.safari
             ? "tell application \"Safari\" to do JavaScript \"\(js)\" in current tab of front window"
             : "tell application \"Google Chrome\" to execute active tab of front window javascript \"\(js)\""
@@ -128,6 +147,17 @@ final class BrowserBridge {
 
     /// Closes the front tab only if it's still on `host` (you may have switched in the meantime).
     func closeTab(_ id: String, ifHost host: String?, done: @escaping (Bool) -> Void) {
+        if id == Self.chrome, let pid = ChromeAE.pid() {
+            queue.async {
+                let url = ChromeAE.get("URL ", pid: pid).value
+                var h = url.flatMap { URL(string: $0)?.host?.lowercased() }
+                if let x = h, x.hasPrefix("www.") { h = String(x.dropFirst(4)) }
+                var closed = false
+                if h == host { closed = ChromeAE.send("core", "clos", pid: pid, direct: ChromeAE.frontTab).error == nil }
+                DispatchQueue.main.async { done(closed) }
+            }
+            return
+        }
         let read = Self.readScript(id), close = Self.closeScript(id)
         queue.async {
             let (url, _) = Self.parse(Self.run(read).out)
@@ -137,6 +167,51 @@ final class BrowserBridge {
             if h == host { closed = Self.run(close).error == nil }
             DispatchQueue.main.async { done(closed) }
         }
+    }
+}
+
+/// Chrome by process ID. `tell application "Google Chrome"` can end up talking to a hidden copy
+/// (a headless Chrome some tool left running) instead of the one on screen; these events go to the exact process.
+enum ChromeAE {
+    static func cc(_ s: String) -> OSType { s.utf8.reduce(0) { $0 << 8 | OSType($1) } }
+    static func spec(_ want: String, _ form: String, _ seld: NSAppleEventDescriptor, _ from: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
+        let d = NSAppleEventDescriptor.record().coerce(toDescriptorType: cc("obj "))!
+        d.setDescriptor(NSAppleEventDescriptor(typeCode: cc(want)), forKeyword: cc("want"))
+        d.setDescriptor(NSAppleEventDescriptor(enumCode: cc(form)), forKeyword: cc("form"))
+        d.setDescriptor(seld, forKeyword: cc("seld"))
+        d.setDescriptor(from, forKeyword: cc("from"))
+        return d
+    }
+    /// active tab of front window
+    static var frontTab: NSAppleEventDescriptor {
+        spec("prop", "prop", NSAppleEventDescriptor(typeCode: cc("acTa")), spec("cwin", "indx", NSAppleEventDescriptor(int32: 1), .null()))
+    }
+    /// The Chrome you're using: the frontmost one if it's Chrome, else a normal (windowed) Chrome, never a headless one.
+    static func pid() -> pid_t? {
+        if let f = NSWorkspace.shared.frontmostApplication, f.bundleIdentifier == BrowserBridge.chrome { return f.processIdentifier }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: BrowserBridge.chrome)
+            .first { $0.activationPolicy == .regular }?.processIdentifier
+    }
+    static func send(_ cls: String, _ id: String, pid: pid_t, direct: NSAppleEventDescriptor,
+                     params: [String: NSAppleEventDescriptor] = [:]) -> (value: NSAppleEventDescriptor?, error: Int?, message: String?) {
+        let ev = NSAppleEventDescriptor(eventClass: cc(cls), eventID: cc(id), targetDescriptor: NSAppleEventDescriptor(processIdentifier: pid),
+                                        returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        ev.setParam(direct, forKeyword: keyDirectObject)
+        for (k, v) in params { ev.setParam(v, forKeyword: cc(k)) }
+        do {
+            let r = try ev.sendEvent(options: [.waitForReply], timeout: 5)
+            if let n = r.paramDescriptor(forKeyword: keyErrorNumber)?.int32Value, n != 0 {
+                return (nil, Int(n), r.paramDescriptor(forKeyword: keyErrorString)?.stringValue)
+            }
+            return (r.paramDescriptor(forKeyword: keyDirectObject), nil, nil)
+        } catch {
+            return (nil, (error as NSError).code, error.localizedDescription)
+        }
+    }
+    /// A property of the front tab ("URL " or "pnam" = title).
+    static func get(_ prop: String, pid: pid_t) -> (value: String?, error: Int?) {
+        let r = send("core", "getd", pid: pid, direct: spec("prop", "prop", NSAppleEventDescriptor(typeCode: cc(prop)), frontTab))
+        return (r.value?.stringValue, r.error)
     }
 }
 
@@ -171,7 +246,16 @@ enum WindowInfo {
     }
 
     /// Window title — only available if Screen Recording is granted; nil otherwise (that's fine).
+    /// The front window's title. Accessibility first (window names from the window list are blank without
+    /// Screen Recording permission), then the window list.
     static func title(pid: pid_t) -> String? {
+        if AXIsProcessTrusted() {
+            let app = AXUIElementCreateApplication(pid)
+            var win: CFTypeRef?, title: CFTypeRef?
+            if AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &win) == .success, let win,
+               AXUIElementCopyAttributeValue(win as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success,
+               let t = title as? String, !t.isEmpty { return t }
+        }
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
         return list.first { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }?[kCGWindowName as String] as? String
     }

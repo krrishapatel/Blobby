@@ -11,6 +11,7 @@ struct TaskItem: Codable, Identifiable, Equatable {
     var daily: Bool?       // Today items: comes back unchecked every day until you delete it
     var area: Area?        // School / Growth / Life (nil on older items: guessed from the words)
     var indent: Bool?      // Today items: tucked under the item above (drag it right to indent, left to undo)
+    var snoozed: Date?     // Later items: don't suggest it under Today until then
     var isDaily: Bool { daily == true }
     var kind: Area { area ?? Area.guess(text) }
 }
@@ -23,7 +24,7 @@ enum PlanDay: CaseIterable {
     }
     func date(from now: Date = Date()) -> Date {
         let cal = Calendar.current
-        let start = cal.startOfDay(for: now)
+        let start = Calendar.current.startOfDay(for: now)
         switch self {
         case .today: return start
         case .tomorrow: return cal.date(byAdding: .day, value: 1, to: start)!
@@ -36,9 +37,9 @@ enum PlanDay: CaseIterable {
     /// "Today", "Tomorrow", "Sat", or "Dec 9"
     static func label(_ d: Date, now: Date = Date()) -> String {
         let cal = Calendar.current
-        if cal.isDateInToday(d) || d < cal.startOfDay(for: now) { return "Today" }
-        if cal.isDateInTomorrow(d) { return "Tmrw" }
-        let days = cal.dateComponents([.day], from: cal.startOfDay(for: now), to: d).day ?? 0
+        if Calendar.current.isDateInToday(d) || d < Calendar.current.startOfDay(for: now) { return "Today" }
+        if Calendar.current.isDateInTomorrow(d) { return "Tmrw" }
+        let days = cal.dateComponents([.day], from: Calendar.current.startOfDay(for: now), to: d).day ?? 0
         return days < 7 ? d.formatted(.dateTime.weekday(.abbreviated)) : d.formatted(.dateTime.month(.abbreviated).day())
     }
 }
@@ -134,17 +135,19 @@ struct Progress: Codable, Equatable {
 
     mutating func add(_ secs: Double, now: Date = Date()) {
         let cal = Calendar.current
-        let today = cal.startOfDay(for: now).timeIntervalSince1970
-        let yesterday = cal.date(byAdding: .day, value: -1, to: cal.startOfDay(for: now))!.timeIntervalSince1970
+        let today = Calendar.current.startOfDay(for: now).timeIntervalSince1970
+        let yesterday = cal.date(byAdding: .day, value: -1, to: Calendar.current.startOfDay(for: now))!.timeIntervalSince1970
         let s = max(0, secs)
         seconds += s
-        if dayKey != today { dayKey = today; daySeconds = 0 }
-        daySeconds += s
+        // add to that day's total (it can be an earlier day, e.g. the part of a lock-in before midnight)
         var d = byDay ?? [:]
-        d[String(Int(today))] = daySeconds
-        d = d.filter { (Double($0.key) ?? 0) > today - 15 * 86400 }
+        let k = String(Int(today))
+        let total = (d[k] ?? (dayKey == today ? daySeconds : 0)) + s
+        d[k] = total
+        if today >= dayKey { dayKey = today; daySeconds = total }
+        d = d.filter { (Double($0.key) ?? 0) > max(today, dayKey) - 15 * 86400 }
         byDay = d
-        if daySeconds >= Self.streakMinutes * 60 && lastStreakDay != today {
+        if total >= Self.streakMinutes * 60 && lastStreakDay < today {
             streak = lastStreakDay == yesterday ? streak + 1 : 1
             lastStreakDay = today
         }
@@ -153,8 +156,8 @@ struct Progress: Codable, Equatable {
     /// Streak still alive if you counted today or yesterday.
     func currentStreak(now: Date = Date()) -> Int {
         let cal = Calendar.current
-        let today = cal.startOfDay(for: now).timeIntervalSince1970
-        let yesterday = cal.date(byAdding: .day, value: -1, to: cal.startOfDay(for: now))!.timeIntervalSince1970
+        let today = Calendar.current.startOfDay(for: now).timeIntervalSince1970
+        let yesterday = cal.date(byAdding: .day, value: -1, to: Calendar.current.startOfDay(for: now))!.timeIntervalSince1970
         return (lastStreakDay == today || lastStreakDay == yesterday) ? streak : 0
     }
     var hours: Double { seconds / 3600 }
@@ -162,7 +165,7 @@ struct Progress: Codable, Equatable {
     /// Focused seconds since Monday, and how many days of the week have gone by (today included).
     func thisWeek(now: Date = Date()) -> (seconds: Double, days: Int) {
         var cal = Calendar(identifier: .gregorian); cal.timeZone = .current
-        let today = cal.startOfDay(for: now)
+        let today = Calendar.current.startOfDay(for: now)
         let sinceMonday = (cal.component(.weekday, from: today) + 5) % 7   // Mon 0 … Sun 6
         let monday = cal.date(byAdding: .day, value: -sinceMonday, to: today)!.timeIntervalSince1970
         var d = byDay ?? [:]
@@ -193,13 +196,14 @@ struct Session: Codable {
     var goal: String
     var keywords: [String]
     var approvedHosts: [String] = []
+    var approvedPages: [String]? // exact pages/files/windows you said were for this lock-in (Rules.pageKey)
     var start: Date
     var end: Date?
     var stats = SessionStats()
     var timeUpAsked = false
     var pausedAt: Date?          // set while paused
     var pausedTotal: Double?     // seconds spent paused (doesn't count as locked in)
-    var autoPaused: Bool?        // paused by Blobby for a FaceTime call → it resumes by itself after
+    var autoPaused: Bool?        // paused by Blobby for a call → it resumes by itself after
     var contextWords: [String]?  // subject words for reading chats ("sql", "index"…), set when you lock in
     var saidHalfway: Bool?       // "halfway there" already shown (saved, so a restart doesn't repeat it)
 
@@ -236,6 +240,33 @@ struct SavedState: Codable {
     var progress: Progress?    // hours locked in + streak
     var laterNotes: String?    // free-form notes on the Later tab (the first page, before pages existed)
     var notePages: [NotePage]? // Notes split into a few pages
+    var history: [String: DayStats]?   // per-day stats for the stats card, keyed like Progress.byDay
+}
+
+/// One day's numbers for the stats card.
+struct DayStats: Codable, Equatable {
+    var water = 0
+    var drifts = 0
+    var tasksDone = 0
+    var tasksTotal = 0
+    var distractions: [String: Int]?      // what you drifted to → times
+    var distractionSecs: [String: Double]? // … → roughly how long you stayed
+    var driftHours: [Int: Int]?           // hour of day → drifts
+    var focusHours: [Int: Double]?        // hour of day → seconds locked in and on task
+}
+
+/// Mon–Sun helpers for the stats card.
+enum Week {
+    /// Day keys (as stored) for Mon…Sun of this week, or `weeksBack` weeks ago.
+    static func keys(weeksBack: Int = 0, now: Date = Date()) -> [String] {
+        let cal = Calendar.current
+        let today = Calendar.current.startOfDay(for: now)
+        let sinceMonday = (cal.component(.weekday, from: today) + 5) % 7
+        let monday = cal.date(byAdding: .day, value: -sinceMonday - 7 * weeksBack, to: today)!
+        return (0..<7).map { String(Int(cal.startOfDay(for: cal.date(byAdding: .day, value: $0, to: monday)!).timeIntervalSince1970)) }
+    }
+    /// How many days of this week have started (today included), 1…7.
+    static func daysIn(now: Date = Date()) -> Int { (Calendar.current.component(.weekday, from: Calendar.current.startOfDay(for: now)) + 5) % 7 + 1 }
 }
 
 struct NotePage: Codable, Identifiable, Equatable {
@@ -324,6 +355,13 @@ final class Store: ObservableObject {
         p[i].name = String(n.prefix(20))
         state.notePages = p
     }
+    /// Moves a page to a new spot in the row of dots.
+    func moveNotePage(from: Int, to: Int) {
+        var p = notePages
+        guard p.indices.contains(from), p.indices.contains(to), from != to else { return }
+        p.insert(p.remove(at: from), at: to)
+        state.notePages = p
+    }
     func deleteNotePage(_ i: Int) {
         var p = notePages
         guard p.count > 1, p.indices.contains(i) else { return }
@@ -375,8 +413,16 @@ final class Store: ObservableObject {
             guard !isInToday(t.id) else { return false }
             if t.planned != nil { return false }
             guard let added = t.added else { return false }
+            if let until = t.snoozed, now < until { return false }
             return (cal.dateComponents([.day], from: added, to: now).day ?? 0) >= Self.staleAfterDays
         }
+    }
+    /// Stop suggesting this Later item under Today for a while (it comes back on its own after).
+    func snoozeLater(_ id: UUID, days: Int, now: Date = Date()) {
+        var b = backlog
+        guard let i = b.firstIndex(where: { $0.id == id }) else { return }
+        b[i].snoozed = Calendar.current.date(byAdding: .day, value: days, to: Calendar.current.startOfDay(for: now))
+        state.backlog = b
     }
     func daysInLater(_ t: TaskItem, now: Date = Date()) -> Int {
         guard let added = t.added else { return 0 }
@@ -426,6 +472,56 @@ final class Store: ObservableObject {
         state.tasks.filter { !$0.done && ($0.planned ?? .distantPast) >= Self.endOfToday() }
             .sorted { ($0.planned ?? .distantPast) < ($1.planned ?? .distantPast) }
     }
+    // MARK: stats history
+    static func dayID(_ now: Date = Date()) -> String { String(Int(Calendar.current.startOfDay(for: now).timeIntervalSince1970)) }
+    func bumpStats(_ now: Date = Date(), _ change: (inout DayStats) -> Void) {
+        var h = state.history ?? [:]
+        let k = Self.dayID(now)
+        var d = h[k] ?? DayStats()
+        change(&d)
+        h[k] = d
+        let cutoff = Calendar.current.startOfDay(for: now).timeIntervalSince1970 - 21 * 86400   // three weeks is plenty
+        state.history = h.filter { (Double($0.key) ?? 0) > cutoff }
+    }
+    /// Keeps today's "3 of 8 done" in the history (yesterday's checked-off items get cleared at the start of a new day).
+    /// Progress plus the lock-in that's running now (split at the start of the day), so totals count it right away.
+    func liveProgress(now: Date = Date()) -> Progress {
+        var p = progress
+        if let s = state.session {
+            let running = max(0, s.focusedSeconds(now: now))
+            let dayBegan = Calendar.current.startOfDay(for: now)
+            // paused: the focused part stopped at the pause, so a session paused yesterday adds nothing to today
+            let today = min(running, max(0, (s.pausedAt ?? now).timeIntervalSince(dayBegan)))
+            if running - today > 0 { p.add(running - today, now: dayBegan.addingTimeInterval(-1)) }
+            if today > 0 { p.add(today, now: now) }
+        }
+        return p
+    }
+
+    func noteTodayTasks() {
+        let t = todayTasks
+        let done = t.filter(\.done).count, total = t.count
+        let cur = stats(Self.dayID())
+        guard cur.tasksDone != done || cur.tasksTotal != total else { return }
+        bumpStats { $0.tasksDone = done; $0.tasksTotal = total }
+    }
+    func stats(_ key: String) -> DayStats { state.history?[key] ?? DayStats() }
+
+    /// Drops Today items with no text (except the one you're typing in).
+    func removeEmptyTasks(except keep: UUID? = nil) {
+        state.tasks.removeAll { $0.id != keep && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+    /// A blank item right below `id`: under a sub-item it's another sub-item; under a main item it's a main item
+    /// (after that item's sub-items). Returns its id for editing.
+    func insertBlank(after id: UUID) -> UUID? {
+        guard let i = state.tasks.firstIndex(where: { $0.id == id }) else { return nil }
+        let sub = state.tasks[i].indent == true
+        let end = sub ? i : (subItems(of: i).last ?? i)
+        var t = TaskItem(text: "", area: state.tasks[i].kind)
+        if sub { t.indent = true }
+        state.tasks.insert(t, at: end + 1)
+        return t.id
+    }
     func addTaskOnTop(_ text: String) {
         let tagged = Area.takeTag(text)
         let p = DueParse.parse(tagged.text)
@@ -452,22 +548,20 @@ final class Store: ObservableObject {
     /// Everything due tomorrow (dated to-dos + planned Later items).
     var dueTomorrow: [TaskItem] {
         let cal = Calendar.current
-        return upcoming.map(\.item).filter { $0.planned.map { cal.isDateInTomorrow($0) } == true }
-    }
-    /// Night-time cleanup: push whatever's unfinished today to tomorrow.
-    func moveUnfinishedToTomorrow() {
-        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date()))!
-        let ids = Set(todayTasks.filter { !$0.done && !$0.isDaily }.map(\.id))   // daily ones come back anyway
-        for i in state.tasks.indices where ids.contains(state.tasks[i].id) { state.tasks[i].planned = tomorrow }
+        return upcoming.map(\.item).filter { $0.planned.map { Calendar.current.isDateInTomorrow($0) } == true }
     }
     var progress: Progress { state.progress ?? Progress() }
     var accessory: String? { Growth.accessory(hours: progress.hours) }
     /// Adds focused time; returns the new accessory if this unlocked one.
     @discardableResult
-    func recordFocus(_ secs: Double) -> String? {
+    func recordFocus(_ secs: Double, now: Date = Date()) -> String? {
         var p = progress
         let before = Growth.tier(hours: p.hours)
-        p.add(secs)
+        // A session that ran past the start of the day: the part before it counts for yesterday.
+        let dayBegan = Calendar.current.startOfDay(for: now)
+        let today = min(max(0, secs), max(0, now.timeIntervalSince(dayBegan)))
+        if secs - today > 0 { p.add(secs - today, now: dayBegan.addingTimeInterval(-1)) }
+        if today > 0 { p.add(today, now: now) }
         state.progress = p
         return Growth.tier(hours: p.hours) > before ? Growth.accessory(hours: p.hours) : nil
     }
@@ -478,10 +572,13 @@ final class Store: ObservableObject {
         guard let i = state.tasks.firstIndex(where: { $0.id == id }) else { return }
         state.tasks[i].done.toggle()
         let done = state.tasks[i].done
+        var changed = 1
         // a main item takes its indented sub-items with it (checked or unchecked together)
         if state.tasks[i].indent != true {
-            for j in subItems(of: i) { state.tasks[j].done = done }
+            for j in subItems(of: i) where state.tasks[j].done != done { state.tasks[j].done = done; changed += 1 }
         }
+        _ = changed
+        noteTodayTasks()
         // finished something that came from Later → it's done there too
         for j in [i] + (state.tasks[i].indent != true ? subItems(of: i) : []) where done {
             if let from = state.tasks[j].fromLater { removeLater(from) }
@@ -607,7 +704,7 @@ enum DueParse {
     /// Understands today/tonight, tomorrow/tmrw, weekdays (optionally "on"/"by"/"next"), "dec 3", "12/3".
     static func parse(_ raw: String, now: Date = Date()) -> (text: String, date: Date?) {
         let cal = Calendar.current
-        let today = cal.startOfDay(for: now)
+        let today = Calendar.current.startOfDay(for: now)
         var text = raw
         var date: Date?
 
@@ -683,4 +780,3 @@ enum Commands {
         return goal.isEmpty ? nil : (goal, end)
     }
 }
-
