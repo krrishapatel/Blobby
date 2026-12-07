@@ -1847,13 +1847,15 @@ struct StatsCard: View {
         var today = 0, n = 1
         var days: [DayStats] = [], last: [DayStats] = []
         var hours: [Double] = [], lastHours: [Double] = []
+        var current = true   // this week (false = looking back at an older one)
     }
     private var numbers: Numbers {
-        let keys = Week.keys(), lastKeys = Week.keys(weeksBack: 1)
+        let keys = Week.keys(weeksBack: weeksBack), lastKeys = Week.keys(weeksBack: weeksBack + 1)
         var x = Numbers()
-        x.n = Week.daysIn(); x.today = x.n - 1
+        x.current = weeksBack == 0
+        x.n = x.current ? Week.daysIn() : 7; x.today = x.n - 1
         x.days = keys.map { store.stats($0) }
-        x.days[x.today].water = max(x.days[x.today].water, Self.waterNow)   // glasses from before stats were kept
+        if x.current { x.days[x.today].water = max(x.days[x.today].water, Self.waterNow) }   // glasses from before stats were kept
         x.last = lastKeys.map { store.stats($0) }
         let by = store.liveProgress().byDay ?? [:]   // includes the lock-in running right now
         x.hours = keys.map { (by[$0] ?? 0) / 3600 }
@@ -1864,6 +1866,17 @@ struct StatsCard: View {
     private static let letters = ["M", "T", "W", "T", "F", "S", "S"]
     private static let dayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     @State private var hoverInfo: String?   // shown up top while you hover a bar or drop
+    @State private var weeksBack = 0          // 0 = this week, 1 = last week, …
+
+    /// "this week", "last week", or the dates ("Nov 17 – 23").
+    private var weekTitle: String {
+        if weeksBack == 0 { return "this week" }
+        if weeksBack == 1 { return "last week" }
+        let keys = Week.keys(weeksBack: weeksBack)
+        let f = DateFormatter(); f.dateFormat = "MMM d"
+        let a = Date(timeIntervalSince1970: Double(keys[0]) ?? 0), b = Date(timeIntervalSince1970: Double(keys[6]) ?? 0)
+        return "\(f.string(from: a)) – \(f.string(from: b))"
+    }
 
     var body: some View {
         let x = numbers
@@ -1873,15 +1886,27 @@ struct StatsCard: View {
         let driftsBefore = Double(x.last.prefix(x.n).map(\.drifts).reduce(0, +))
         let doneSum = x.days.map(\.tasksDone).reduce(0, +), totalSum = x.days.map(\.tasksTotal).reduce(0, +)
         return VStack(alignment: .leading, spacing: 7) {
-            Text(hoverInfo ?? "this week").font(.caption2)
-                .foregroundStyle(hoverInfo == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Palette.stroke))
-                .lineLimit(1)
+            HStack(spacing: 6) {
+                Text(hoverInfo ?? weekTitle).font(.caption2)
+                    .foregroundStyle(hoverInfo == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Palette.stroke))
+                    .lineLimit(1)
+                Spacer()
+                Button { withAnimation(.easeInOut(duration: 0.15)) { weeksBack += 1 } } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 9, weight: .semibold))
+                }
+                .buttonStyle(.plain).foregroundStyle(Palette.stroke).disabled(weeksBack >= 52).help("Week before")
+                Button { withAnimation(.easeInOut(duration: 0.15)) { weeksBack = max(0, weeksBack - 1) } } label: {
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                }
+                .buttonStyle(.plain).foregroundStyle(weeksBack == 0 ? AnyShapeStyle(.quaternary) : AnyShapeStyle(Palette.stroke))
+                .disabled(weeksBack == 0).help("Next week")
+            }
             Grid(alignment: .leading, horizontalSpacing: 4, verticalSpacing: 4) {
                 GridRow {
                     Color.clear.frame(width: 1, height: 1)
                     ForEach(0..<7, id: \.self) { i in
-                        Text(Self.letters[i]).font(.system(size: 9, weight: i == x.today ? .bold : .regular))
-                            .foregroundStyle(i == x.today ? AnyShapeStyle(Palette.stroke) : AnyShapeStyle(.tertiary))
+                        Text(Self.letters[i]).font(.system(size: 9, weight: x.current && i == x.today ? .bold : .regular))
+                            .foregroundStyle(x.current && i == x.today ? AnyShapeStyle(Palette.stroke) : AnyShapeStyle(.tertiary))
                             .frame(width: 12)
                     }
                 }

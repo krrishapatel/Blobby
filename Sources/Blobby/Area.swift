@@ -27,7 +27,8 @@ enum Area: String, Codable, CaseIterable {
                               "apply", "application", "applications", "recruit", "recruiting", "recruiter", "reject",
                               "offer", "coffee chat", "networking", "linkedin", "reading", "read", "learning", "learn",
                               "ai", "project", "side project", "cover letter", "superday", "hirevue", "mock", "case prep",
-                              "system design", "book", "course", "tutorial", "research", "news"]
+                              "system design", "book", "course", "tutorial", "research", "news",
+                              "assessment", "assessments", "hackerrank", "codesignal", "codility"]
 
     private static func regex(_ words: [String]) -> NSRegularExpression {
         try! NSRegularExpression(pattern: "(?<![a-z0-9])(" + words.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|") + ")(?![a-z0-9])")
