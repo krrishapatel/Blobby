@@ -642,7 +642,6 @@ struct GoalsBarView: View {
                         .controlSize(.small)
                 }
             }
-            if !store.state.later.isEmpty { laterSection }
             if ui.confirmingEnd {
                 Text(phraseError ? "Type it exactly to quit early." : "Ending early? Type the phrase so it's on purpose.")
                     .font(.caption).foregroundStyle(phraseError ? Color.red : Color.secondary)
@@ -676,7 +675,7 @@ struct GoalsBarView: View {
 
     private var laterLinks: AttributedString {
         var out = AttributedString()
-        for (i, item) in store.state.later.prefix(12).enumerated() {
+        for (i, item) in store.recentLater.prefix(12).enumerated() {
             if i > 0 { var dot = AttributedString(" · "); dot.foregroundColor = Palette.stroke.opacity(0.6); out += dot }
             var name = AttributedString(Self.laterTitle(item))
             name.link = URL(string: item.url)
@@ -690,12 +689,23 @@ struct GoalsBarView: View {
         // in the theme color (pink or lavender), links included
         DisclosureGroup(isExpanded: $ui.showLater) {
             // one line, "LinkedIn · YouTube", each name a link to its exact page (wraps if there are lots)
-            Text(laterLinks)
-                .font(.caption).tint(Palette.stroke)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(laterLinks)
+                    .font(.caption).tint(Palette.stroke)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 10) {
+                    Button("reopen all") {
+                        for item in store.recentLater.reversed() { if let u = URL(string: item.url) { NSWorkspace.shared.open(u) } }
+                        store.state.later.removeAll()
+                    }
+                    Button("clear") { withAnimation(.easeInOut(duration: 0.2)) { store.state.later.removeAll() } }
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain).font(.caption).foregroundStyle(Palette.stroke)
+            }
             .padding(.top, 4)
         } label: {
-            Text("Closed for later (\(store.state.later.count))").foregroundStyle(Palette.stroke)
+            Text("Closed for later (\(store.recentLater.count))").foregroundStyle(Palette.stroke)
         }
         .tint(Palette.stroke)
         .font(.caption)
@@ -1937,6 +1947,7 @@ struct StatsCard: View {
                 }
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
+            closedLine
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1996,6 +2007,42 @@ struct StatsCard: View {
             Text(up ? "↑" : "↓").fontWeight(.bold)
                 .foregroundStyle(up == moreIsGood ? AnyShapeStyle(Palette.stroke) : AnyShapeStyle(.tertiary))
                 .help("\(beforeText) by this point last week")
+        }
+    }
+
+    /// Tabs Blobby closed in the last day: each name opens its page; reopen all / clear.
+    @ViewBuilder private var closedLine: some View {
+        let items = store.recentLater
+        if !items.isEmpty {
+            HStack(alignment: .top, spacing: 5) {
+                Text("closed").foregroundStyle(.secondary).frame(width: 40, alignment: .leading)
+                // wraps onto more lines when there are a lot of tabs
+                FlowLayout(spacing: 0) {
+                    ForEach(Array(items.prefix(20).enumerated()), id: \.offset) { i, item in
+                        Text({ () -> AttributedString in
+                            var name = AttributedString(GoalsBarView.laterTitle(item))
+                            name.link = URL(string: item.url)
+                            name.foregroundColor = Palette.stroke
+                            var dot = AttributedString(" · ")
+                            dot.foregroundColor = i == min(items.count, 20) - 1 ? Color.secondary.opacity(0.5) : Palette.stroke.opacity(0.6)
+                            return name + dot
+                        }()).tint(Palette.stroke).lineLimit(1)
+                    }
+                    HStack(spacing: 0) {   // the two buttons wrap together
+                        Button("reopen all") {
+                            for item in items.reversed() { if let u = URL(string: item.url) { NSWorkspace.shared.open(u) } }
+                            store.state.later.removeAll()
+                        }
+                        .foregroundStyle(.secondary)
+                        Text(" · ").foregroundStyle(.tertiary)
+                        Button("clear") { withAnimation(.easeInOut(duration: 0.2)) { store.state.later.removeAll() } }
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .font(.caption)
+            .help("tabs Blobby closed in the last day")
         }
     }
 

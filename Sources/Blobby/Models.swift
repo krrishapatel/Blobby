@@ -227,6 +227,7 @@ struct LaterItem: Codable, Identifiable {
     var id = UUID()
     var url: String
     var title: String
+    var closedAt: Date? = Date()
 }
 
 struct SavedState: Codable {
@@ -297,7 +298,7 @@ final class Store: ObservableObject {
             if let b = saved.backlog, b.contains(where: { $0.added == nil }) {
                 state.backlog = b.map { var t = $0; if t.added == nil { t.added = Date() }; return t }
             }
-            if saved.session == nil { state.later.removeAll() }   // leftover from an old session
+            pruneLater()
             // Old free-form notes → checklist items (one per line)
             if let notes = saved.notes, !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let lines = notes.components(separatedBy: .newlines)
@@ -649,7 +650,7 @@ final class Store: ObservableObject {
     func startSession(goal: String, end: Date?) {
         state.session = Session(goal: goal, keywords: Keywords.extract(goal), start: Date(), end: end)
         state.recap = nil
-        state.later.removeAll()
+        pruneLater()
     }
 
     func pause() {
@@ -689,7 +690,24 @@ final class Store: ObservableObject {
     func endSession() {
         state.session = nil
         state.recap = nil
-        state.later.removeAll()
+        pruneLater()
+    }
+
+    // MARK: closed for later: tabs Blobby closed, kept for a day so you can get back to them
+    static let keepClosedFor: TimeInterval = 24 * 3600
+    /// What's still worth showing (closed in the last day), newest first.
+    var recentLater: [LaterItem] {
+        let cutoff = Date().addingTimeInterval(-Self.keepClosedFor)
+        return state.later.filter { ($0.closedAt ?? .distantPast) > cutoff }
+    }
+    func pruneLater() {
+        let keep = recentLater
+        if keep.count != state.later.count { state.later = keep }
+    }
+    func saveClosed(url: String, title: String) {
+        var l = state.later.filter { $0.url != url }
+        l.insert(LaterItem(url: url, title: title.isEmpty ? url : title), at: 0)
+        state.later = Array(l.prefix(50))
     }
 }
 

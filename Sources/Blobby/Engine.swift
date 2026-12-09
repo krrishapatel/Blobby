@@ -507,7 +507,7 @@ final class Engine {
             for (b, tabs) in toClose {
                 self.bridge.close(b, tabs: tabs) { _ in }
                 for t in tabs {
-                    self.store.state.later.insert(LaterItem(url: t.url, title: t.title.isEmpty ? t.url : t.title), at: 0)
+                    self.store.saveClosed(url: t.url, title: t.title)
                 }
             }
         }, done: { [weak self] in
@@ -590,8 +590,7 @@ final class Engine {
             if ctx.isBrowser {
                 self.bridge.closeTab(ctx.bundleID, ifHost: ctx.host) { closed in
                     guard closed, let url = ctx.url, self.store.state.session != nil else { return }
-                    self.store.state.later.insert(LaterItem(url: url, title: (ctx.title ?? "").isEmpty ? url : ctx.title!), at: 0)
-                    if self.store.state.later.count > 50 { self.store.state.later.removeLast() }
+                    self.store.saveClosed(url: url, title: ctx.title ?? "")
                 }
             } else if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                       let app = NSRunningApplication(processIdentifier: pid) {
