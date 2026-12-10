@@ -66,6 +66,14 @@ final class Engine {
 
     func start() {
         blob.model.accessory = store.accessory
+        // blocked apps (FaceTime, TV, games…) are quit the moment they open or come to the front during a lock-in
+        let ws = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didActivateApplicationNotification] {
+            ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+                MainActor.assumeIsolated { self?.quitIfBlocked(app) }
+            }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -78,6 +86,16 @@ final class Engine {
                 blob.showHome()
                 FocusSync.turnOn()
             }
+        }
+    }
+
+    private func quitIfBlocked(_ app: NSRunningApplication) {
+        guard let s = store.state.session, !s.isPaused, !inMeeting,
+              let id = app.bundleIdentifier, Rules.blockApps.contains(id) else { return }
+        app.forceTerminate()
+        blob.peek(.mad, "\(app.localizedName ?? "that")?? not during \(Rules.short(s.goal)) 🙅", clickable: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            if self?.blob.isPeeking == true { self?.blob.showHome() }
         }
     }
 
