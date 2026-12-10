@@ -92,8 +92,41 @@ enum FocusSync {
         }
     }
 
-    static func turnOn() { run(["run", onName]) }
-    static func turnOff() { run(["run", offName]) }
+    /// True if a Focus (like Do Not Disturb) is on right now: Control Center shows its icon in the menu bar.
+    static func isOn() -> Bool {
+        guard AXIsProcessTrusted(),
+              let cc = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.controlcenter").first else { return false }
+        let app = AXUIElementCreateApplication(cc.processIdentifier)
+        var bar: CFTypeRef?
+        AXUIElementCopyAttributeValue(app, "AXExtrasMenuBar" as CFString, &bar)
+        guard let bar else { return false }
+        var kids: CFTypeRef?
+        AXUIElementCopyAttributeValue(bar as! AXUIElement, kAXChildrenAttribute as CFString, &kids)
+        return ((kids as? [AXUIElement]) ?? []).contains { k in
+            var i: CFTypeRef?
+            AXUIElementCopyAttributeValue(k, kAXIdentifierAttribute as CFString, &i)
+            return (i as? String) == "com.apple.menuextra.focusmode"
+        }
+    }
+
+    /// Blobby only turns Focus off if Blobby was the one that turned it on.
+    private static var turnedOnByBlobby: Bool {
+        get { UserDefaults.standard.bool(forKey: "focusByBlobby") }
+        set { UserDefaults.standard.set(newValue, forKey: "focusByBlobby") }
+    }
+
+    /// Set after a coding assessment: Focus stays on until you turn it off yourself.
+    nonisolated(unsafe) static var keepOn = false
+    static func turnOn() {
+        if !turnedOnByBlobby && isOn() { return }   // you already had it on: leave it yours
+        turnedOnByBlobby = true
+        run(["run", onName])
+    }
+    static func turnOff() {
+        guard !keepOn, turnedOnByBlobby else { return }
+        turnedOnByBlobby = false
+        run(["run", offName])
+    }
 
     /// Calls back with true if both shortcuts exist.
     static func checkInstalled(_ done: @escaping (Bool) -> Void) {
