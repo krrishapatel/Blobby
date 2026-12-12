@@ -450,6 +450,22 @@ enum SelfTest {
             if !ok { fails += 1 }
             print(ok ? "  ok  " : "  FAIL", "parse until 6pm →", p.goal, p.end as Any)
         } else { fails += 1; print("  FAIL parse until") }
+        // until done: the same lecture even if the link has a #fragment or a start time; a different lecture isn't
+        for (a, b, want) in [
+            ("https://upenn.hosted.panopto.com/Panopto/Pages/Viewer.aspx?id=abc", "https://upenn.hosted.panopto.com/Panopto/Pages/Viewer.aspx?id=abc&start=812#x", true),
+            ("https://upenn.hosted.panopto.com/Panopto/Pages/Viewer.aspx?id=abc", "https://upenn.hosted.panopto.com/Panopto/Pages/Viewer.aspx?id=def", false),
+            ("https://www.youtube.com/watch?v=q1", "https://www.youtube.com/watch?t=95&v=q1", true)] {
+            let ok = Engine.sameThing(a, b) == want
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "same lecture →", b, want)
+        }
+        do {
+            var u = Session(goal: "4480 lecture 14", keywords: [], start: now.addingTimeInterval(-600))
+            u.untilDone = true; u.videoPos = 1800; u.videoLen = 3600
+            let ok = u.progress == 0.5 && GoalsBarView.clock(u, now: now).hasSuffix("· 50%") && u.end == nil
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "until done shows count-up + % →", GoalsBarView.clock(u, now: now))
+        }
         let prep = Session(goal: "interview prep", keywords: Keywords.extract("interview prep"), start: Date())
         for (name, ctx, want) in [
             ("interview prep: linkedin", web("https://www.linkedin.com/jobs/", "Jobs | LinkedIn"), "allowed"),
@@ -657,6 +673,8 @@ enum SelfTest {
         let kw = Keywords.extract("bio 2100 exam prep")
         check("chat: on-task text", Topics.read("Explain how the Krebs cycle makes ATP in the cell", keywords: kw, context: ctxWords) == .onTask)
         check("chat: off-topic text", Topics.read("best restaurants in nyc for a birthday dinner", keywords: kw, context: ctxWords) == .offTopic("restaurants"))
+        let osWords = Topics.contextWords(goal: "cis 4480 operating systems final", titles: [:])
+        check("chat: os question about stdio buffers is on task", Topics.read("huh stdio buffers. A stdio buffer is a chunk of memory in your process before a write() call", keywords: Keywords.extract("cis 4480 final"), context: osWords) == .onTask)
         check("chat: unclear text", Topics.read("hey can you help me with something", keywords: kw, context: ctxWords) == .unclear)
         let longOff = String(repeating: "Octopuses have three hearts and blue blood, and each arm can taste and touch on its own. ", count: 5)
         check("chat: long chat with none of the subject's words is off topic", Topics.read(longOff, keywords: kw, context: ctxWords) == .offTopic(""))

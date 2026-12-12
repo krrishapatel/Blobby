@@ -101,6 +101,36 @@ final class BrowserBridge {
         }
     }
 
+    /// The front tab's address plus its longest video: where it is, how long, and whether it's paused.
+    /// Uses single quotes only so it survives being put inside AppleScript too.
+    struct Video { var url: String; var pos: Double; var len: Double; var paused: Bool }
+    func video(_ id: String, done: @escaping (_ url: String?, _ v: Video?) -> Void) {
+        let js = "(function(){var d=[document];try{for(var f of document.querySelectorAll('iframe')){try{if(f.contentDocument)d.push(f.contentDocument)}catch(e){}}}catch(e){}"
+            + "var b=null;for(var x of d){for(var v of x.querySelectorAll('video')){if(isFinite(v.duration)&&v.duration>0&&(!b||v.duration>b.duration))b=v}}"
+            + "return location.href+'~~'+(b?b.currentTime+'~~'+b.duration+'~~'+(b.paused?1:0):'')})()"
+        let finish: (String?) -> Void = { out in
+            let p = (out ?? "").components(separatedBy: "~~")
+            let url = p.first.flatMap { $0.isEmpty ? nil : $0 }
+            var v: Video?
+            if p.count >= 4, let pos = Double(p[1]), let len = Double(p[2]) { v = Video(url: url ?? "", pos: pos, len: len, paused: p[3] == "1") }
+            DispatchQueue.main.async { done(url, v) }
+        }
+        if id == Self.chrome, let pid = ChromeAE.pid() {
+            queue.async {
+                let r = ChromeAE.send("CrSu", "ExJa", pid: pid, direct: ChromeAE.frontTab, params: ["JvSc": NSAppleEventDescriptor(string: js)])
+                finish(r.error == nil ? r.value?.stringValue : nil)
+            }
+            return
+        }
+        guard id == Self.safari else { finish(nil); return }
+        let src = "tell application \"Safari\" to do JavaScript \"\(js)\" in current tab of front window"
+        queue.async {
+            var err: NSDictionary?
+            let out = NSAppleScript(source: src)?.executeAndReturnError(&err)
+            finish(err == nil ? out?.stringValue : nil)
+        }
+    }
+
     /// Every tab in every window, but only if that browser is already running (never launches it).
     func allTabs(_ id: String, done: @escaping ([TabRef]) -> Void) {
         guard NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty == false else { done([]); return }

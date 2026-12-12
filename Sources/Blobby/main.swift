@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -23,7 +24,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             extend: { [weak self] m in self?.engine.extend(minutes: m) },
             pause: { [weak self] in self?.engine.pause() },
             resume: { [weak self] in self?.engine.resume() },
-            cornerChanged: { [weak self] in self?.applyCorner() }
+            cornerChanged: { [weak self] in self?.applyCorner() },
+            startUntilDone: { [weak self] goal in self?.engine.startSession(goal: goal, end: nil, untilDone: true) },
+            finish: { [weak self] in self?.engine.finish() },
+            notYet: { [weak self] in self?.engine.notYet() }
         ))
         engine.onTimeUp = { [weak self] in self?.bar.expand() }
         engine.onNudgeTap = { [weak self] in self?.bar.ui.tab = .today; self?.bar.expand() }
@@ -145,6 +149,40 @@ if CommandLine.arguments.contains("--bench") {
     let t = Date()
     for _ in 0..<1000 { _ = Topics.read(String(text), keywords: kw, context: ctx) }
     print(String(format: "one chat check: %.3f ms (1000 runs: %.2f s)", Date().timeIntervalSince(t), Date().timeIntervalSince(t)))
+    exit(0)
+}
+
+// ./Blobby --render-icon out.png  → the app icon (the happy blob on a soft pink tile), 1024×1024
+if let i = CommandLine.arguments.firstIndex(of: "--render-icon"), i + 1 < CommandLine.arguments.count {
+    MainActor.assumeIsolated {
+        // tile and blob tuned together: a soft pink tile with a rosier blob so it stands out
+        let colors: [Color] = [Color(hex: 0xFDEAF0), Color(hex: 0xF7CFDC)]
+        Palette.iconBody = Color(hex: 0xF0AAC3)
+        Palette.iconStroke = Color(hex: 0xDD80A2)
+        let tile = ZStack {
+            RoundedRectangle(cornerRadius: 185, style: .continuous)
+                .fill(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
+                // like macOS icons: edges a touch darker, a bright glassy rim along the top
+                .overlay(RoundedRectangle(cornerRadius: 185, style: .continuous).fill(
+                    RadialGradient(colors: [.clear, Color(hex: 0xC85A82).opacity(0.16)], center: .init(x: 0.5, y: 0.45), startRadius: 300, endRadius: 600)))
+                .overlay(RoundedRectangle(cornerRadius: 185, style: .continuous).inset(by: 3).stroke(
+                    LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.25), .white.opacity(0.5)], startPoint: .top, endPoint: .bottom), lineWidth: 6))
+                .frame(width: 824, height: 824)
+                .shadow(color: .black.opacity(0.18), radius: 14, y: 8)
+            // the same blob as in the app: calm face, blush, and the flower it earned
+            BlobArt(mood: .calm, accessory: "🌸").frame(width: 600, height: 528).offset(y: 70)
+        }
+        .frame(width: 1024, height: 1024)
+        NSApplication.shared.setActivationPolicy(.prohibited)   // no Dock or menu bar while drawing
+        let view = NSHostingView(rootView: tile)
+        view.frame = NSRect(x: 0, y: 0, width: 1024, height: 1024)
+        view.layoutSubtreeIfNeeded()
+        if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            rep.size = view.bounds.size
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
+        }
+    }
     exit(0)
 }
 

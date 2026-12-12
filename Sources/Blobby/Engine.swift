@@ -101,13 +101,19 @@ final class Engine {
 
     // MARK: session control
 
-    func startSession(goal: String, end: Date?) {
+    func startSession(goal: String, end: Date?, untilDone: Bool = false) {
         pauseTimes = []
-        store.startSession(goal: goal, end: end)
+        store.startSession(goal: goal, end: end, untilDone: untilDone)
+        resetVideo()
         store.state.session?.contextWords = Topics.contextWords(goal: goal, titles: courseTitles?() ?? [:])
         resetTracking()
         FocusSync.turnOn()   // phone goes quiet too (if the Shortcuts are set up)
         blob.showHome()
+        if untilDone {
+            pinFrontTab()
+            blob.say(.happy, "locked in on \(Rules.short(goal)) till it's done ✨", for: 3.5)
+            return
+        }
         if let g = GoalMatch.pick(store.goals, for: goal) {
             blob.say(.happy, "locked in on \(Rules.short(goal)) ✨ \(g.reminder)", for: 5)
             lastReminder = Date()
@@ -126,14 +132,21 @@ final class Engine {
         var early = false
         if let s = store.state.session {
             let now = s.pausedAt ?? Date()
-            early = s.end.map { now < $0 } ?? (s.focusedSeconds() < 25 * 60)
+            early = s.isUntilDone ? !finishing : (s.end.map { now < $0 } ?? (s.focusedSeconds() < 25 * 60))
+            if s.isUntilDone { finishedGoal = finishing ? s.goal : nil }
             unlocked = store.recordFocus(s.focusedSeconds(), now: s.pausedAt ?? Date())   // paused: counts on the day it was paused
         }
         blob.model.accessory = store.accessory
         store.endSession()
         FocusSync.turnOff()
         resetTracking()
-        if early {
+        resetVideo()
+        let finished = finishedGoal
+        finishedGoal = nil
+        finishing = false
+        if let g = finished {
+            blob.cheer("finished \(Rules.short(g))!! 🎉 go take a breather 💗", hold: 5) { [weak self] in self?.blob.hide() }
+        } else if early {
             blob.cheer("ended early… next time go the full timer 💪", hold: 4) { [weak self] in self?.blob.hide() }
             blob.model.mood = .calm
         } else if let a = unlocked {
@@ -201,6 +214,142 @@ final class Engine {
         }
     }
 
+    // MARK: until done
+
+    private var finishing = false
+    private var finishedGoal: String?
+    private var videoBusy = false
+    private var videoAt = Date.distantPast
+    private var videoSeenAt = Date.distantPast   // last time the lecture's video was read
+    private var videoPlaying = false
+    private var videoPausedSince: Date?
+    private var pausedNudged = false
+    private var doneAskBlocked = false            // said "not yet": don't ask again till the video's back before the end
+
+    private func resetVideo() {
+        videoBusy = false; videoAt = .distantPast; videoSeenAt = .distantPast
+        videoPlaying = false; videoPausedSince = nil; pausedNudged = false; doneAskBlocked = false
+    }
+
+    /// Done: you finished the thing.
+    func finish() {
+        guard store.state.session?.isUntilDone == true else { endSession(); return }
+        finishing = true
+        endSession()
+    }
+
+    /// "Finished?" → not yet.
+    func notYet() {
+        store.state.session?.askedDone = false
+        doneAskBlocked = true
+        blob.say(.happy, "ok keep going 💪", for: 2)
+    }
+
+    /// The same lecture: same page, ignoring #fragments and "start at" times.
+    nonisolated static func sameThing(_ a: String, _ b: String) -> Bool {
+        func key(_ u: String) -> String {
+            guard let c = URLComponents(string: u) else { return u }
+            let skip: Set<String> = ["t", "start", "time", "ts", "starttime", "position"]
+            let q = (c.queryItems ?? []).filter { !skip.contains($0.name.lowercased()) }
+                .map { "\($0.name)=\($0.value ?? "")" }.sorted().joined(separator: "&")
+            return (c.host ?? "").lowercased() + c.path + "?" + q
+        }
+        return key(a) == key(b)
+    }
+
+    /// Until done: the tab you're on when you lock in becomes "the thing" (if it's on task).
+    private func pinFrontTab() {
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+        let running = { (id: String) in !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty }
+        let bid = BrowserBridge.isBrowser(front) ? front : running(BrowserBridge.chrome) ? BrowserBridge.chrome : running(BrowserBridge.safari) ? BrowserBridge.safari : ""
+        guard !bid.isEmpty else { return }
+        bridge.activeTab(bid) { [weak self] info in
+            guard let self, let s = self.store.state.session, s.isUntilDone, s.thingURL == nil, let url = info.url else { return }
+            let ctx = Ctx(bundleID: bid, appName: bid == BrowserBridge.safari ? "Safari" : "Google Chrome", url: url, title: info.title, isBrowser: true)
+            if case .allowed = Rules.classify(ctx, session: s) { self.pin(ctx) }
+        }
+    }
+
+    private func pin(_ ctx: Ctx) {
+        guard let url = ctx.url else { return }
+        store.state.session?.thingURL = url
+        let t = (ctx.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        store.state.session?.thingTitle = String((t.isEmpty ? (ctx.host ?? url) : t).prefix(70))
+        if let k = Rules.pageKey(ctx) {
+            var pages = store.state.session?.approvedPages ?? []
+            if !pages.contains(k) { pages.append(k); store.state.session?.approvedPages = pages }
+        }
+    }
+
+    private static func clockText(_ t: Double) -> String {
+        let t = Int(t), h = t / 3600, m = (t % 3600) / 60, sec = t % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
+    }
+
+    /// Until done: reads the lecture video (where it is, how long, paused?) every few seconds.
+    private func videoCheck(_ s: Session) {
+        guard s.isUntilDone, !videoBusy, Date().timeIntervalSince(videoAt) >= 4,
+              let bid = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, BrowserBridge.isBrowser(bid) else { return }
+        videoBusy = true
+        videoAt = Date()
+        bridge.video(bid) { [weak self] url, v in
+            guard let self else { return }
+            self.videoBusy = false
+            guard let s = self.store.state.session, s.isUntilDone, !s.isPaused, let url else { return }
+            // no lecture pinned yet: the first on-task page with a real video (5+ min) becomes it
+            if s.thingURL == nil, let v, v.len >= 300 {
+                let ctx = Ctx(bundleID: bid, appName: self.lastCtx?.appName ?? "", url: url,
+                              title: self.lastCtx?.url == url ? self.lastCtx?.title : nil, isBrowser: true)
+                if case .allowed = Rules.classify(ctx, session: s) {
+                    self.pin(ctx)
+                    self.blob.say(.happy, "got it, sticking to this lecture till it's done ✨", for: 3)
+                }
+            }
+            guard let thing = self.store.state.session?.thingURL, Self.sameThing(thing, url), let v else { return }
+            let now = Date()
+            self.store.state.session?.videoPos = v.pos
+            self.store.state.session?.videoLen = v.len
+            self.videoSeenAt = now
+            self.videoPlaying = !v.paused
+            if v.paused { if self.videoPausedSince == nil { self.videoPausedSince = now } }
+            else { self.videoPausedSince = nil; self.pausedNudged = false }
+            let p = v.pos / v.len
+            if p < 0.9 { self.doneAskBlocked = false }
+            // the video hit the end: "finished?"
+            if (p >= 0.97 || v.len - v.pos < 30), self.store.state.session?.askedDone != true, !self.doneAskBlocked, !self.acting {
+                self.store.state.session?.askedDone = true
+                NSSound(named: "Glass")?.play()
+                self.blob.cheer("you got thru it?? 🎉 tap Done if \(Rules.short(s.goal))'s finished", hold: 8)
+                self.onTimeUp?()   // opens the panel so Done is right there
+                return
+            }
+            // paused a while and you're not doing anything: nudge to finish the next bit
+            let anyInput = CGEventType(rawValue: ~0)!
+            let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
+            if let since = self.videoPausedSince, now.timeIntervalSince(since) >= 120, idle >= 45,
+               !self.pausedNudged, !self.acting, !self.blob.isPeeking, p < 0.97 {
+                self.pausedNudged = true
+                let left = Int(((v.len - v.pos) / 60).rounded())
+                let chunk = left <= 12 ? "the last \(max(1, left)) min" : "the next 10 min"
+                self.blob.say(.happy, "paused at \(Self.clockText(v.pos)), wanna finish \(chunk)? 💪", for: 5)
+            }
+        }
+    }
+
+    /// Until done: a light "still on it?" every 25 min (no timer to push you).
+    private func checkInCheck(_ s: Session) {
+        guard s.isUntilDone, !acting, !blob.isPeeking else { return }
+        let now = Date()
+        guard now.timeIntervalSince(s.lastCheckIn ?? s.start) >= 25 * 60 else { return }
+        store.state.session?.lastCheckIn = now
+        let what = Rules.short(s.goal)
+        if let p = s.progress, p > 0.02 {
+            blob.say(.happy, "still on \(what)? you're \(Int((p * 100).rounded()))% in 💪", for: 5)
+        } else {
+            blob.say(.happy, "still on \(what)? \(Int(s.focusedSeconds() / 60)) min in, keep going 💪", for: 5)
+        }
+    }
+
     /// "halfway there" right when the timer hits half (pauses don't count), checked every second.
     private func halfwayCheck(_ s: Session) {
         guard s.saidHalfway != true, let end = s.end, !acting, !blob.isPeeking else { return }
@@ -241,6 +390,7 @@ final class Engine {
 
     func resume() {
         store.resume()
+        if store.state.session?.isUntilDone == true { store.state.session?.lastCheckIn = Date() }   // no "still on it?" right after a break
         FocusSync.turnOn()
         resetTracking()
         blob.showHome()
@@ -312,6 +462,8 @@ final class Engine {
         callPauseCheck(s)
         guard let s = store.state.session, !s.isPaused else { return }   // paused: nothing gets blocked, timer is frozen
         halfwayCheck(s)
+        checkInCheck(s)
+        videoCheck(s)
 
         // Time's up always wins, even mid-grab or while a tab read is slow.
         if s.isTimeUp, !s.timeUpAsked {
@@ -343,7 +495,9 @@ final class Engine {
         let anyInput = CGEventType(rawValue: ~0)!
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
         let limit = Rules.isReading(lastCtx) ? Self.idleLimitReading : Self.idleLimit
-        if idle > limit {
+        // until done: watching the lecture with your hands off the keyboard isn't "away"
+        let watching = s.isUntilDone && videoPlaying && Date().timeIntervalSince(videoSeenAt) < 12
+        if idle > limit, !watching {
             awayPending += 1
             if !idleOut {
                 idleOut = true

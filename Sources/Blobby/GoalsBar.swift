@@ -10,6 +10,9 @@ struct BarActions {
     var pause: () -> Void = {}
     var resume: () -> Void = {}
     var cornerChanged: () -> Void = {}   // the blob-in-corner switch was flipped
+    var startUntilDone: (String) -> Void = { _ in }   // no timer: ends when you tap Done
+    var finish: () -> Void = {}          // Done: you finished the thing
+    var notYet: () -> Void = {}          // "finished?" → not yet
 }
 
 @MainActor
@@ -203,6 +206,7 @@ struct GoalsBarView: View {
     }
 
     static func fractionLeft(_ s: Session, now: Date) -> CGFloat {
+        if let p = s.progress { return CGFloat(p) }   // until done: the dark part fills up as the lecture goes
         guard let end = s.end else { return 1 }
         let total = end.timeIntervalSince(s.start) - (s.pausedTotal ?? 0)
         guard total > 0 else { return 0 }
@@ -275,7 +279,9 @@ struct GoalsBarView: View {
             let left = end.timeIntervalSince(ref)
             return left <= 0 ? "time's up" : fmt(left)
         }
-        return "+" + fmt(ref.timeIntervalSince(s.start) - (s.pausedTotal ?? 0))
+        let up = "+" + fmt(ref.timeIntervalSince(s.start) - (s.pausedTotal ?? 0))
+        if let p = s.progress { return up + " · \(Int((p * 100).rounded()))%" }
+        return up
     }
 
     // MARK: expanded card
@@ -558,12 +564,13 @@ struct GoalsBarView: View {
                             Text("\(m) min").tag(m)
                         }
                         Text("No timer").tag(0)
+                        Text("Until done").tag(-1)
                     }
                     .pickerStyle(.inline).labelsHidden()
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: minutes == 0 ? "infinity" : "timer").font(.system(size: 10, weight: .semibold))
-                        Text(minutes == 0 ? "No timer" : "\(minutes) min").font(.system(size: 12, weight: .medium, design: .rounded))
+                        Image(systemName: minutes == 0 ? "infinity" : minutes < 0 ? "checkmark.circle" : "timer").font(.system(size: 10, weight: .semibold))
+                        Text(minutes == 0 ? "No timer" : minutes < 0 ? "Until done" : "\(minutes) min").font(.system(size: 12, weight: .medium, design: .rounded))
                         Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).opacity(0.7)
                     }
                     .foregroundStyle(.secondary)
@@ -597,15 +604,19 @@ struct GoalsBarView: View {
     private func startFromField() {
         let g = goalText.trimmingCharacters(in: .whitespaces)
         guard !g.isEmpty else { return }
-        if let typed = Commands.parseLockIn("lock in on " + g), typed.end != nil {
+        if minutes < 0 {
+            actions.startUntilDone(g)   // no timer: ends when you tap Done
+        } else if let typed = Commands.parseLockIn("lock in on " + g), typed.end != nil {
             actions.start(typed.goal, typed.end)   // "essay for 90m" / "essay until 6pm"
         } else {
             actions.start(g, minutes > 0 ? Date().addingTimeInterval(Double(minutes) * 60) : nil)
         }
         goalText = ""
+        minutes = 60   // next lock-in starts back at 60 min
     }
 
     private func isEarly(_ s: Session) -> Bool {
+        if s.isUntilDone { return true }   // ending without tapping Done = quitting before it's finished
         if let end = s.end { return Date() < end }
         return Date().timeIntervalSince(s.start) < 25 * 60
     }
@@ -613,6 +624,7 @@ struct GoalsBarView: View {
     private func sessionSection(_ s: Session) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if s.isTimeUp || ui.previewTimeUp { timeUpRow }
+            if s.isUntilDone { untilDoneRows(s) }
             // the words that count as on-task are worked out from what you typed; no need to show or edit them
             HStack {
                 Text("Blob stepped in \(s.stats.interventions)× · you drifted \(s.stats.drifts ?? 0)×").font(.caption).foregroundStyle(.secondary)
@@ -643,8 +655,35 @@ struct GoalsBarView: View {
                 }
             }
             if ui.confirmingEnd {
-                Text(phraseError ? "Type it exactly to quit early." : "Ending early? Type the phrase so it's on purpose.")
+                Text(phraseError ? "Type it exactly to quit early."
+                     : s.isUntilDone ? "End without finishing? Type the phrase so it's on purpose."
+                     : "Ending early? Type the phrase so it's on purpose.")
                     .font(.caption).foregroundStyle(phraseError ? Color.red : Color.secondary)
+            }
+        }
+    }
+
+    /// Until done: what you're on, how far, and the Done button.
+    @ViewBuilder private func untilDoneRows(_ s: Session) -> some View {
+        if s.askedDone == true {
+            HStack {
+                Text("Finished \(Rules.short(s.goal))?").font(.system(size: 14, weight: .semibold, design: .rounded))
+                Spacer()
+                Button("Not yet") { actions.notYet() }
+                Button("Done") { actions.finish() }.buttonStyle(.borderedProminent).tint(Palette.stroke)
+            }
+        } else {
+            HStack(spacing: 6) {
+                Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(Palette.stroke)
+                Text(s.thingTitle.map { "on: \($0)" } ?? "open your lecture and Blobby will stick to it")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                if let p = s.progress {
+                    Text("\(Int((p * 100).rounded()))% through").font(.caption.weight(.semibold)).foregroundStyle(Palette.stroke)
+                }
+                Spacer()
+                Button("Done") { actions.finish() }
+                    .buttonStyle(.borderedProminent).tint(Palette.stroke).controlSize(.small)
+                    .help("Finished \(Rules.short(s.goal))")
             }
         }
     }

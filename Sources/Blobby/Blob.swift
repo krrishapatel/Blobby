@@ -26,6 +26,9 @@ enum Palette {
     static var angry: Color  { Color(hex: lav ? 0xC6BBF1 : 0xF5A9BE) }
     static var stroke: Color { Color(hex: lav ? 0xA99BE6 : 0xED93B1) }
     static var shine: Color  { Color(hex: lav ? 0xF1EEFD : 0xFBEAF0) }
+    /// Only for drawing the app icon: a lighter body so the blob stands out on a deeper tile.
+    nonisolated(unsafe) static var iconBody: Color?
+    nonisolated(unsafe) static var iconStroke: Color?
     static var ink: Color    { Color(hex: lav ? 0x2E2560 : 0x4B1528) }
     static var nsStroke: NSColor {
         lav ? NSColor(red: 0xA9 / 255, green: 0x9B / 255, blue: 0xE6 / 255, alpha: 1)
@@ -87,13 +90,13 @@ struct JellyFace: View {
                 ctx.stroke(p, with: ink, style: StrokeStyle(lineWidth: w, lineCap: .round))
             }
             func cheeks() {
-                ctx.fill(oval(28, 61, 4.5, 3.5), with: .color(Palette.stroke))
-                ctx.fill(oval(72, 61, 4.5, 3.5), with: .color(Palette.stroke))
+                ctx.fill(oval(28, 61, 4.5, 3.5), with: .color(Palette.iconStroke ?? Palette.stroke))
+                ctx.fill(oval(72, 61, 4.5, 3.5), with: .color(Palette.iconStroke ?? Palette.stroke))
             }
 
             let body = JellyShape().path(in: CGRect(origin: .zero, size: size))
-            ctx.fill(body, with: .color(mood == .grumpy ? Palette.angry : Palette.fill))
-            ctx.stroke(body, with: .color(Palette.stroke), lineWidth: 2)
+            ctx.fill(body, with: .color(mood == .grumpy ? Palette.angry : (Palette.iconBody ?? Palette.fill)))
+            ctx.stroke(body, with: .color(Palette.iconStroke ?? Palette.stroke), lineWidth: 2)
             ctx.fill(oval(34, 26, 8, 5), with: .color(Palette.shine))
 
             switch mood {

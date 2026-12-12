@@ -102,20 +102,22 @@ enum SidePanel {
         return out
     }
 
+    /// The panel's text, keeping only the newest part (the end of the chat): a chat that started on something
+    /// else but is now about your task counts as on task.
     private static func textUnder(_ e: AXUIElement, limit: Int) -> String {
         var parts: [String] = []
-        var total = 0
         var stack: [AXUIElement] = [e]
         var seen = 0
-        while let n = stack.popLast(), total < limit, seen < 4000 {
+        while let n = stack.popLast(), seen < 12000 {
             seen += 1
             if role(n) == "AXStaticText" {
                 let v = str(n, kAXValueAttribute)
-                if !v.isEmpty { parts.append(v); total += v.count }
+                if !v.isEmpty { parts.append(v) }
             }
             stack.append(contentsOf: children(n).reversed())
         }
-        return parts.joined(separator: " ")
+        let all = parts.joined(separator: " ")
+        return all.count > limit ? String(all.suffix(limit)) : all
     }
 
     /// The panel's own close (✕) button ("Close Gemini in Chrome"), which lives inside the panel's page.

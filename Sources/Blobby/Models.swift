@@ -206,6 +206,22 @@ struct Session: Codable {
     var autoPaused: Bool?        // paused by Blobby for a call → it resumes by itself after
     var contextWords: [String]?  // subject words for reading chats ("sql", "index"…), set when you lock in
     var saidHalfway: Bool?       // "halfway there" already shown (saved, so a restart doesn't repeat it)
+    // "until done": no timer, it ends when you tap Done
+    var untilDone: Bool?
+    var thingURL: String?        // the tab you were on when you locked in (the lecture, the PDF…)
+    var thingTitle: String?
+    var videoPos: Double?        // where the lecture video is, if Blobby can see one
+    var videoLen: Double?
+    var askedDone: Bool?         // "finished?" already asked when the video hit the end
+    var lastCheckIn: Date?
+
+    var isUntilDone: Bool { untilDone == true }
+    /// How far through the lecture video (0…1), if there is one.
+    var progress: Double? {
+        guard isUntilDone, let p = videoPos, let l = videoLen, l > 0 else { return nil }
+        return max(0, min(1, p / l))
+    }
+
 
     var isPaused: Bool { pausedAt != nil }
     var isTimeUp: Bool { !isPaused && (end.map { Date() >= $0 } ?? false) }
@@ -647,8 +663,9 @@ final class Store: ObservableObject {
     }
 
     // MARK: session
-    func startSession(goal: String, end: Date?) {
+    func startSession(goal: String, end: Date?, untilDone: Bool = false) {
         state.session = Session(goal: goal, keywords: Keywords.extract(goal), start: Date(), end: end)
+        if untilDone { state.session?.untilDone = true }
         state.recap = nil
         pruneLater()
     }
