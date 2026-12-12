@@ -101,7 +101,30 @@ enum Keywords {
 
 enum Rules {
     static let blockGrace: Double = 4
+    static let leftBehindDelay: Double = 4    // switched away from a tab about to close: closes this long after
     static let limitedVisit: Double = 15     // seconds per visit
+    static let longSleep: Double = 4 * 60 * 60   // asleep this long ends the lock-in instead of resuming it
+
+    /// true when a 5am passed between the two times
+    static func crossed5AM(from a: Date, to b: Date) -> Bool {
+        guard b > a else { return false }
+        let cal = Calendar.current
+        var five = cal.date(bySettingHour: 5, minute: 0, second: 0, of: a)!
+        if five <= a { five = cal.date(byAdding: .day, value: 1, to: five)! }
+        return five <= b
+    }
+
+    /// the most recent 5am at or before this time
+    static func last5AM(_ now: Date) -> Date {
+        let cal = Calendar.current
+        let five = cal.date(bySettingHour: 5, minute: 0, second: 0, of: now)!
+        return five <= now ? five : cal.date(byAdding: .day, value: -1, to: five)!
+    }
+
+    static func sleptThrough(from a: Date, to b: Date) -> Bool {
+        b.timeIntervalSince(a) >= longSleep || crossed5AM(from: a, to: b)
+    }
+    static let musicVisit: Double = 20       // Spotify/Music: a few more secs to pick a song
     static let limitedHourly = 90            // seconds per rolling hour
 
     static let hardBlock = [
@@ -450,6 +473,52 @@ enum SelfTest {
             if !ok { fails += 1 }
             print(ok ? "  ok  " : "  FAIL", "parse until 6pm →", p.goal, p.end as Any)
         } else { fails += 1; print("  FAIL parse until") }
+        // a warned tab you switched away from is still found after its address changed
+        do {
+            let open = ["https://mail.google.com/mail/u/1/#inbox/FMfcg", "https://www.reddit.com/?solution=abc&js=1", "https://docs.google.com/doc/1"]
+            let a = Engine.leftBehindTabs(open, url: "https://mail.google.com/mail/u/1/#inbox") == [0]
+            let b = Engine.leftBehindTabs(open, url: "https://www.reddit.com/") == [1]
+            let c = Engine.leftBehindTabs(open + ["https://docs.google.com/doc/2"], url: "https://docs.google.com/doc/9").isEmpty   // two docs: not sure which → leave both
+            let ok = a && b && c
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "left-behind tab match →", a, b, c)
+        }
+        // lock-ins end at 5am or after 4+ hours asleep
+        do {
+            let cal = Calendar.current
+            func at(_ d: Int, _ h: Int, _ m: Int = 0) -> Date { cal.date(bySettingHour: h, minute: m, second: 0, of: cal.date(byAdding: .day, value: d, to: Date())!)! }
+            let a = Rules.sleptThrough(from: at(0, 1), to: at(0, 5, 30))      // 1am → 5:30am: past 5
+            let b = !Rules.sleptThrough(from: at(0, 22), to: at(0, 23, 30))   // 1.5h nap at night: resume
+            let c = Rules.sleptThrough(from: at(0, 13), to: at(0, 17, 30))    // 4.5h asleep: end
+            let d = !Rules.sleptThrough(from: at(0, 6), to: at(0, 8))         // after 5am, short: resume
+            let e = Rules.crossed5AM(from: at(-1, 23), to: at(0, 5, 1))
+            let f = Rules.last5AM(at(0, 3)) == at(-1, 5) && Rules.last5AM(at(0, 9)) == at(0, 5)   // closed tabs clear at 5am
+            let ok = a && b && c && d && e && f
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "5am / 4h sleep reset →", a, b, c, d, e, f)
+        }
+        // paper-type goals get a longer "phone down?" wait
+        for (g, want) in [("bio worksheet 3", true), ("4480 pset", true), ("flashcards for exam", true), ("chem textbook ch 4", true), ("essay draft", false), ("cover letter", false)] {
+            let ok = Engine.isPaperGoal(g) == want
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "paper goal →", g, want)
+        }
+        // until done: the same lecture even if the link has a #fragment or a start time; a different lecture isn't
+        for (a, b, want) in [
+            ("https://upenn.hosted.panopto.com/Panopto/Pages/Viewer.aspx?id=abc", "https://upenn.hosted.panopto.com/Panopto/Pages/Viewer.aspx?id=abc&start=812#x", true),
+            ("https://upenn.hosted.panopto.com/Panopto/Pages/Viewer.aspx?id=abc", "https://upenn.hosted.panopto.com/Panopto/Pages/Viewer.aspx?id=def", false),
+            ("https://www.youtube.com/watch?v=q1", "https://www.youtube.com/watch?t=95&v=q1", true)] {
+            let ok = Engine.sameThing(a, b) == want
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "same lecture →", b, want)
+        }
+        do {
+            var u = Session(goal: "4480 lecture 14", keywords: [], start: now.addingTimeInterval(-600))
+            u.untilDone = true; u.videoPos = 1800; u.videoLen = 3600
+            let ok = u.progress == 0.5 && GoalsBarView.clock(u, now: now).hasSuffix("· 50%") && u.end == nil
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "until done shows count-up + % →", GoalsBarView.clock(u, now: now))
+        }
         let prep = Session(goal: "interview prep", keywords: Keywords.extract("interview prep"), start: Date())
         for (name, ctx, want) in [
             ("interview prep: linkedin", web("https://www.linkedin.com/jobs/", "Jobs | LinkedIn"), "allowed"),
@@ -657,6 +726,8 @@ enum SelfTest {
         let kw = Keywords.extract("bio 2100 exam prep")
         check("chat: on-task text", Topics.read("Explain how the Krebs cycle makes ATP in the cell", keywords: kw, context: ctxWords) == .onTask)
         check("chat: off-topic text", Topics.read("best restaurants in nyc for a birthday dinner", keywords: kw, context: ctxWords) == .offTopic("restaurants"))
+        let osWords = Topics.contextWords(goal: "cis 4480 operating systems final", titles: [:])
+        check("chat: os question about stdio buffers is on task", Topics.read("huh stdio buffers. A stdio buffer is a chunk of memory in your process before a write() call", keywords: Keywords.extract("cis 4480 final"), context: osWords) == .onTask)
         check("chat: unclear text", Topics.read("hey can you help me with something", keywords: kw, context: ctxWords) == .unclear)
         let longOff = String(repeating: "Octopuses have three hearts and blue blood, and each arm can taste and touch on its own. ", count: 5)
         check("chat: long chat with none of the subject's words is off topic", Topics.read(longOff, keywords: kw, context: ctxWords) == .offTopic(""))

@@ -26,6 +26,9 @@ enum Palette {
     static var angry: Color  { Color(hex: lav ? 0xC6BBF1 : 0xF5A9BE) }
     static var stroke: Color { Color(hex: lav ? 0xA99BE6 : 0xED93B1) }
     static var shine: Color  { Color(hex: lav ? 0xF1EEFD : 0xFBEAF0) }
+    /// Only for drawing the app icon: a lighter body so the blob stands out on a deeper tile.
+    nonisolated(unsafe) static var iconBody: Color?
+    nonisolated(unsafe) static var iconStroke: Color?
     static var ink: Color    { Color(hex: lav ? 0x2E2560 : 0x4B1528) }
     static var nsStroke: NSColor {
         lav ? NSColor(red: 0xA9 / 255, green: 0x9B / 255, blue: 0xE6 / 255, alpha: 1)
@@ -87,13 +90,13 @@ struct JellyFace: View {
                 ctx.stroke(p, with: ink, style: StrokeStyle(lineWidth: w, lineCap: .round))
             }
             func cheeks() {
-                ctx.fill(oval(28, 61, 4.5, 3.5), with: .color(Palette.stroke))
-                ctx.fill(oval(72, 61, 4.5, 3.5), with: .color(Palette.stroke))
+                ctx.fill(oval(28, 61, 4.5, 3.5), with: .color(Palette.iconStroke ?? Palette.stroke))
+                ctx.fill(oval(72, 61, 4.5, 3.5), with: .color(Palette.iconStroke ?? Palette.stroke))
             }
 
             let body = JellyShape().path(in: CGRect(origin: .zero, size: size))
-            ctx.fill(body, with: .color(mood == .grumpy ? Palette.angry : Palette.fill))
-            ctx.stroke(body, with: .color(Palette.stroke), lineWidth: 2)
+            ctx.fill(body, with: .color(mood == .grumpy ? Palette.angry : (Palette.iconBody ?? Palette.fill)))
+            ctx.stroke(body, with: .color(Palette.iconStroke ?? Palette.stroke), lineWidth: 2)
             ctx.fill(oval(34, 26, 8, 5), with: .color(Palette.shine))
 
             switch mood {
@@ -139,6 +142,7 @@ struct BlobArt: View {
                 .overlay(alignment: .top) {
                     if let accessory {
                         Icons.look(accessory, size: g.size.height * 0.36)
+                            .animation(nil, value: themeStore.theme)   // switch colors with the body, not 0.35s behind it
                             .rotationEffect(.degrees(14))
                             .offset(x: g.size.width * 0.16, y: -g.size.height * 0.26)
                     }
@@ -260,6 +264,12 @@ final class BlobController {
 
     let model = BlobModel()
     var onTap: (() -> Void)?
+    /// You clicked somewhere else while a skippable bubble was up (you saw it, you're busy).
+    var onClickAway: (() -> Void)?
+    /// Set by whoever shows a bubble that's fine to wave away (water, nudges, chatter). Warnings leave it off.
+    var dismissOnClickAway = false
+    private var shownAt = Date()
+    private var clickAwayMonitor: Any?
     private(set) var mode: Mode = .hidden
     private let panel: NSPanel
     private var gen = 0
@@ -280,6 +290,15 @@ final class BlobController {
         host.frame = NSRect(origin: .zero, size: Self.size)
         panel.contentView = host
         startHoverWatch()
+        // clicks in other apps only (clicks on the blob itself are ours, so they don't count)
+        clickAwayMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.dismissOnClickAway, self.mode == .peeking || self.mode == .talking,
+                      Date().timeIntervalSince(self.shownAt) > 2 else { return }
+                self.dismissOnClickAway = false
+                self.onClickAway?()
+            }
+        }
     }
 
     var isPeeking: Bool { mode == .peeking }
@@ -376,6 +395,8 @@ final class BlobController {
     private func set(_ mood: Mood, _ bubble: String?, clickable: Bool, mode: Mode) {
         gen += 1
         ensureVisible()
+        dismissOnClickAway = false
+        shownAt = Date()
         self.mode = mode
         model.mood = mood
         model.bubble = bubble
@@ -425,6 +446,7 @@ final class BlobController {
     /// Says something for a bit, then goes back to its corner.
     func say(_ mood: Mood, _ text: String, for secs: Double) {
         set(mood, text, clickable: false, mode: .talking)
+        dismissOnClickAway = true
         let g = gen
         move(to: peekSpot)
         after(secs) { if self.gen == g { self.goHome() } }
@@ -432,6 +454,7 @@ final class BlobController {
 
     func sitCenter(_ mood: Mood, _ text: String, for secs: Double) {
         set(mood, text, clickable: false, mode: .talking)
+        dismissOnClickAway = true
         let g = gen
         move(to: center)
         after(secs) { if self.gen == g { self.goHome() } }
@@ -440,6 +463,7 @@ final class BlobController {
     /// Not locked in, but been scrolling a while: pops up, tappable, then leaves on its own.
     func nudge(_ text: String, for secs: Double = 15) {
         set(.curious, text, clickable: true, mode: .peeking)
+        dismissOnClickAway = true
         let g = gen
         move(to: peekSpot)
         after(secs) { if self.gen == g { self.hide() } }
@@ -454,6 +478,7 @@ final class BlobController {
     /// Happy bounce near the top of the screen. Tappable (e.g. to open the bar).
     func cheer(_ text: String, hold: Double?, then: (@MainActor () -> Void)? = nil) {
         set(.happy, text, clickable: true, mode: .talking)
+        dismissOnClickAway = true
         let g = gen
         move(to: topCenter)
         if let hold { after(hold) { if self.gen == g { if let then { then() } else { self.goHome() } } } }

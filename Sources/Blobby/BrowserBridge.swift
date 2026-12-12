@@ -101,9 +101,47 @@ final class BrowserBridge {
         }
     }
 
+    /// The front tab's address plus its longest video: where it is, how long, and whether it's paused.
+    /// Uses single quotes only so it survives being put inside AppleScript too.
+    struct Video { var url: String; var pos: Double; var len: Double; var paused: Bool }
+    func video(_ id: String, done: @escaping (_ url: String?, _ v: Video?) -> Void) {
+        let js = "(function(){var d=[document];try{for(var f of document.querySelectorAll('iframe')){try{if(f.contentDocument)d.push(f.contentDocument)}catch(e){}}}catch(e){}"
+            + "var b=null;for(var x of d){for(var v of x.querySelectorAll('video')){if(isFinite(v.duration)&&v.duration>0&&(!b||v.duration>b.duration))b=v}}"
+            + "return location.href+'~~'+(b?b.currentTime+'~~'+b.duration+'~~'+(b.paused?1:0):'')})()"
+        let finish: (String?) -> Void = { out in
+            let p = (out ?? "").components(separatedBy: "~~")
+            let url = p.first.flatMap { $0.isEmpty ? nil : $0 }
+            var v: Video?
+            if p.count >= 4, let pos = Double(p[1]), let len = Double(p[2]) { v = Video(url: url ?? "", pos: pos, len: len, paused: p[3] == "1") }
+            DispatchQueue.main.async { done(url, v) }
+        }
+        if id == Self.chrome, let pid = ChromeAE.pid() {
+            queue.async {
+                let r = ChromeAE.send("CrSu", "ExJa", pid: pid, direct: ChromeAE.frontTab, params: ["JvSc": NSAppleEventDescriptor(string: js)])
+                finish(r.error == nil ? r.value?.stringValue : nil)
+            }
+            return
+        }
+        guard id == Self.safari else { finish(nil); return }
+        let src = "tell application \"Safari\" to do JavaScript \"\(js)\" in current tab of front window"
+        queue.async {
+            var err: NSDictionary?
+            let out = NSAppleScript(source: src)?.executeAndReturnError(&err)
+            finish(err == nil ? out?.stringValue : nil)
+        }
+    }
+
     /// Every tab in every window, but only if that browser is already running (never launches it).
     func allTabs(_ id: String, done: @escaping ([TabRef]) -> Void) {
         guard NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty == false else { done([]); return }
+        // Chrome: ask the one on screen by process ID (a hidden headless Chrome can answer "tell application" instead)
+        if id == Self.chrome, let pid = ChromeAE.pid() {
+            queue.async {
+                let tabs = ChromeAE.allTabs(pid: pid)
+                DispatchQueue.main.async { done(tabs) }
+            }
+            return
+        }
         let app = id == Self.safari ? "Safari" : "Google Chrome"
         let titleProp = id == Self.safari ? "name" : "title"
         // the separator is made outside the tell block: inside it, `tab` means a browser tab, not a tab character
@@ -134,6 +172,13 @@ final class BrowserBridge {
     func close(_ id: String, tabs: [TabRef], done: @escaping (Int) -> Void) {
         let app = id == Self.safari ? "Safari" : "Google Chrome"
         let sorted = tabs.sorted { ($0.window, $0.tab) > ($1.window, $1.tab) }
+        if id == Self.chrome, let pid = ChromeAE.pid() {
+            queue.async {
+                let closed = sorted.filter { ChromeAE.close($0, pid: pid) }.count
+                DispatchQueue.main.async { done(closed) }
+            }
+            return
+        }
         queue.async {
             var closed = 0
             for t in sorted {
@@ -208,6 +253,36 @@ enum ChromeAE {
             return (nil, (error as NSError).code, error.localizedDescription)
         }
     }
+    static func window(_ w: Int) -> NSAppleEventDescriptor { spec("cwin", "indx", NSAppleEventDescriptor(int32: Int32(w)), .null()) }
+    static func tab(_ t: Int, of w: Int) -> NSAppleEventDescriptor { spec("CrTb", "indx", NSAppleEventDescriptor(int32: Int32(t)), window(w)) }
+
+    /// Every tab in every window of this exact Chrome (window, tab, URL, title), 1-based like AppleScript.
+    static func allTabs(pid: pid_t) -> [BrowserBridge.TabRef] {
+        guard let n = send("core", "cnte", pid: pid, direct: .null(), params: ["kocl": NSAppleEventDescriptor(typeCode: cc("cwin"))]).value?.int32Value,
+              n > 0 else { return [] }
+        var all = cc("all ")
+        let every = NSAppleEventDescriptor(descriptorType: cc("abso"), bytes: &all, length: 4)!
+        var out: [BrowserBridge.TabRef] = []
+        for w in 1...Int(n) {
+            let tabs = spec("CrTb", "indx", every, window(w))
+            func list(_ prop: String) -> [String] {
+                guard let d = send("core", "getd", pid: pid, direct: spec("prop", "prop", NSAppleEventDescriptor(typeCode: cc(prop)), tabs)).value else { return [] }
+                if d.numberOfItems == 0 { return d.stringValue.map { [$0] } ?? [] }
+                return (1...d.numberOfItems).map { d.atIndex($0)?.stringValue ?? "" }
+            }
+            let urls = list("URL "), titles = list("pnam")
+            for (i, u) in urls.enumerated() { out.append(.init(window: w, tab: i + 1, url: u, title: i < titles.count ? titles[i] : "")) }
+        }
+        return out
+    }
+
+    /// Close tab t of window w, only if it's still on `url`.
+    static func close(_ t: BrowserBridge.TabRef, pid: pid_t) -> Bool {
+        let now = send("core", "getd", pid: pid, direct: spec("prop", "prop", NSAppleEventDescriptor(typeCode: cc("URL ")), tab(t.tab, of: t.window))).value?.stringValue
+        guard now == t.url else { return false }
+        return send("core", "clos", pid: pid, direct: tab(t.tab, of: t.window)).error == nil
+    }
+
     /// A property of the front tab ("URL " or "pnam" = title).
     static func get(_ prop: String, pid: pid_t) -> (value: String?, error: Int?) {
         let r = send("core", "getd", pid: pid, direct: spec("prop", "prop", NSAppleEventDescriptor(typeCode: cc(prop)), frontTab))
