@@ -1,6 +1,43 @@
 import Foundation
 import Combine
 
+/// Something in a draggable list: a row, or a section heading rows can be dragged past.
+enum DragKey: Hashable {
+    case row(UUID), head(Area)
+    var rowID: UUID? { if case .row(let id) = self { return id }; return nil }
+}
+
+/// Where a dragged row lands. Works from the rows' starting positions, so tall and short rows can't flip back and forth.
+enum DragMath {
+    /// How many spots the block has passed: + down, − up. It passes a row once its edge crosses that row's middle.
+    static func steps(_ f: [CGRect], block: Range<Int>, dy: CGFloat, floor: Int = 0) -> Int {
+        guard !block.isEmpty, f.indices.contains(block.upperBound - 1) else { return 0 }
+        if dy > 0 {
+            let edge = f[block.upperBound - 1].maxY + dy
+            return f[block.upperBound...].prefix { edge > $0.midY }.count
+        }
+        let edge = f[block.lowerBound].minY + dy
+        guard floor < block.lowerBound else { return 0 }
+        return -f[floor..<block.lowerBound].reversed().prefix { edge < $0.midY }.count
+    }
+    /// How far each passed row slides to fill the space the block left.
+    static func shifts(_ f: [CGRect], block: Range<Int>, steps: Int) -> [Int: CGFloat] {
+        guard steps != 0 else { return [:] }
+        let top = f[block.lowerBound].minY, bottom = f[block.upperBound - 1].maxY
+        let gap = block.upperBound < f.count ? f[block.upperBound].minY - bottom : top - f[block.lowerBound - 1].maxY
+        let room = bottom - top + gap
+        let passed = steps > 0 ? block.upperBound..<(block.upperBound + steps) : (block.lowerBound + steps)..<block.lowerBound
+        return Dictionary(uniqueKeysWithValues: passed.map { ($0, steps > 0 ? -room : room) })
+    }
+    static func moved<T>(_ items: [T], block: Range<Int>, steps: Int) -> [T] {
+        var out = items
+        let b = Array(items[block])
+        out.removeSubrange(block)
+        out.insert(contentsOf: b, at: block.lowerBound + steps)
+        return out
+    }
+}
+
 struct TaskItem: Codable, Identifiable, Equatable {
     var id = UUID()
     var text: String
@@ -129,7 +166,7 @@ struct Progress: Codable, Equatable {
     var daySeconds: Double = 0
     var streak = 0
     var lastStreakDay: Double = 0    // last day that counted toward the streak
-    var byDay: [String: Double]?     // focused seconds per day (last ~2 weeks), keyed by day start
+    var byDay: [String: Double]?     // focused seconds per day (last year), keyed by day start
 
     static let streakMinutes: Double = 25   // a day counts once you've locked in this long
 
@@ -145,7 +182,7 @@ struct Progress: Codable, Equatable {
         let total = (d[k] ?? (dayKey == today ? daySeconds : 0)) + s
         d[k] = total
         if today >= dayKey { dayKey = today; daySeconds = total }
-        d = d.filter { (Double($0.key) ?? 0) > max(today, dayKey) - 15 * 86400 }
+        d = d.filter { (Double($0.key) ?? 0) > max(today, dayKey) - Week.keepFor }
         byDay = d
         if total >= Self.streakMinutes * 60 && lastStreakDay < today {
             streak = lastStreakDay == yesterday ? streak + 1 : 1
@@ -260,6 +297,7 @@ struct SavedState: Codable {
     var progress: Progress?    // hours locked in + streak
     var laterNotes: String?    // free-form notes on the Later tab (the first page, before pages existed)
     var notePages: [NotePage]? // Notes split into a few pages
+    var deletedNotes: [NotePage]? // deleted pages, kept 30 days so you can bring them back
     var history: [String: DayStats]?   // per-day stats for the stats card, keyed like Progress.byDay
 }
 
@@ -277,6 +315,14 @@ struct DayStats: Codable, Equatable {
 
 /// Mon–Sun helpers for the stats card.
 enum Week {
+    /// How long daily stats are kept: a year, plus the rest of its first week.
+    static let keepFor: Double = 372 * 86400
+    /// Focus seconds for a day. Days from before the daily totals start use their by-hour log instead.
+    static func focusSecs(_ key: String, by: [String: Double], stats: DayStats) -> Double {
+        if let s = by[key] { return s }
+        guard let first = by.keys.compactMap(Int.init).min(), let k = Int(key), k < first else { return 0 }
+        return (stats.focusHours ?? [:]).values.reduce(0, +)
+    }
     /// Day keys (as stored) for Mon…Sun of this week, or `weeksBack` weeks ago.
     static func keys(weeksBack: Int = 0, now: Date = Date()) -> [String] {
         let cal = Calendar.current
@@ -284,6 +330,11 @@ enum Week {
         let sinceMonday = (cal.component(.weekday, from: today) + 5) % 7
         let monday = cal.date(byAdding: .day, value: -sinceMonday - 7 * weeksBack, to: today)!
         return (0..<7).map { String(Int(cal.startOfDay(for: cal.date(byAdding: .day, value: $0, to: monday)!).timeIntervalSince1970)) }
+    }
+    /// How many weeks back the earliest of these days is (0 = nothing before this week).
+    static func oldestBack(days: [String], now: Date = Date()) -> Int {
+        guard let first = days.compactMap(Int.init).min() else { return 0 }
+        return (0...52).last { (Int(keys(weeksBack: $0, now: now)[6]) ?? 0) >= first && (Int(keys(weeksBack: $0, now: now)[0]) ?? 0) <= first } ?? 0
     }
     /// How many days of this week have started (today included), 1…7.
     static func daysIn(now: Date = Date()) -> Int { (Calendar.current.component(.weekday, from: Calendar.current.startOfDay(for: now)) + 5) % 7 + 1 }
@@ -293,6 +344,20 @@ struct NotePage: Codable, Identifiable, Equatable {
     var id = UUID()
     var name: String
     var text: String
+    var styles: [NoteStyle]?   // bold / italic / underline / strike / color / font runs over `text`
+    var deletedAt: Date?       // set while it sits in Recently deleted
+}
+
+/// One formatted stretch of a note (character offsets into the page's text, UTF-16 like NSString).
+struct NoteStyle: Codable, Equatable {
+    var loc: Int
+    var len: Int
+    var b: Bool?
+    var i: Bool?
+    var u: Bool?
+    var s: Bool?
+    var color: String?
+    var font: String?
 }
 
 @MainActor
@@ -352,12 +417,20 @@ final class Store: ObservableObject {
     /// Your note pages (old single notes become the first page).
     var notePages: [NotePage] {
         if let p = state.notePages, !p.isEmpty { return p }
-        return [NotePage(name: "notes", text: state.laterNotes ?? "")]
+        return [NotePage(id: Self.firstPageID, name: "notes", text: state.laterNotes ?? "")]
     }
+    private static let firstPageID = UUID()   // same one every time, or the notes box rebuilds itself forever
     func setNoteText(_ i: Int, _ text: String) {
         var p = notePages
         guard p.indices.contains(i), p[i].text != text else { return }
         p[i].text = text
+        state.notePages = p
+    }
+    func setNoteStyles(_ i: Int, _ styles: [NoteStyle]) {
+        var p = notePages
+        let new: [NoteStyle]? = styles.isEmpty ? nil : styles
+        guard p.indices.contains(i), p[i].styles != new else { return }
+        p[i].styles = new
         state.notePages = p
     }
     /// Adds a blank page and returns its index (nil when you're at the max).
@@ -385,8 +458,32 @@ final class Store: ObservableObject {
     func deleteNotePage(_ i: Int) {
         var p = notePages
         guard p.count > 1, p.indices.contains(i) else { return }
-        p.remove(at: i)
+        var gone = p.remove(at: i)
         state.notePages = p
+        // anything with words in it goes to Recently deleted for 30 days
+        guard !gone.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        gone.deletedAt = Date()
+        state.deletedNotes = Array((recentlyDeleted + [gone]).suffix(30))
+    }
+    static let keepDeletedFor: TimeInterval = 30 * 86400
+    /// Deleted pages from the last 30 days, oldest first.
+    var recentlyDeleted: [NotePage] {
+        let cutoff = Date().addingTimeInterval(-Self.keepDeletedFor)
+        return (state.deletedNotes ?? []).filter { ($0.deletedAt ?? .distantPast) > cutoff }
+    }
+    /// Puts a deleted page back at the end. Returns its index, or nil if you're at the page limit.
+    func restoreNotePage(_ id: UUID) -> Int? {
+        var p = notePages
+        guard p.count < Self.maxNotePages, var page = recentlyDeleted.first(where: { $0.id == id }) else { return nil }
+        page.deletedAt = nil
+        p.append(page)
+        state.notePages = p
+        state.deletedNotes = recentlyDeleted.filter { $0.id != id }
+        return p.count - 1
+    }
+    func clearDeletedNotes() { state.deletedNotes = nil }
+    func forgetDeletedPage(_ id: UUID) {
+        state.deletedNotes = recentlyDeleted.filter { $0.id != id }
     }
 
     func addLater(_ text: String) {
@@ -399,12 +496,10 @@ final class Store: ObservableObject {
         if let i = b.firstIndex(where: { $0.id == id }) { b[i].text = text; state.backlog = b }
     }
     func removeLater(_ id: UUID) { state.backlog = backlog.filter { $0.id != id } }
-    func moveLater(_ id: UUID, onto target: UUID) {
-        var b = backlog
-        guard let from = b.firstIndex(where: { $0.id == id }),
-              let to = b.firstIndex(where: { $0.id == target }), from != to else { return }
-        b.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
-        state.backlog = b
+    func reorderLater(_ ids: [UUID]) { state.backlog = Self.inOrder(backlog, ids) }
+    /// `items` in the order of `ids`; anything not listed keeps its order at the end.
+    nonisolated static func inOrder<T: Identifiable>(_ items: [T], _ ids: [UUID]) -> [T] where T.ID == UUID {
+        ids.compactMap { id in items.first { $0.id == id } } + items.filter { !ids.contains($0.id) }
     }
     /// Later → Today
     /// Later → Today. It stays in Later (marked "in Today") until you check it off.
@@ -459,13 +554,7 @@ final class Store: ObservableObject {
         if let why { g[i].why = why }
         state.goals = g
     }
-    func moveGoal(_ id: UUID, onto target: UUID) {
-        var g = goals
-        guard let from = g.firstIndex(where: { $0.id == id }),
-              let to = g.firstIndex(where: { $0.id == target }), from != to else { return }
-        g.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
-        state.goals = g
-    }
+    func reorderGoals(_ ids: [UUID]) { state.goals = Self.inOrder(goals, ids) }
     func removeGoal(_ id: UUID) { state.goals = goals.filter { $0.id != id } }
 
     /// Typing a day ("… monday", "… dec 3") schedules it: hidden from Today until then.
@@ -500,7 +589,7 @@ final class Store: ObservableObject {
         var d = h[k] ?? DayStats()
         change(&d)
         h[k] = d
-        let cutoff = Calendar.current.startOfDay(for: now).timeIntervalSince1970 - 21 * 86400   // three weeks is plenty
+        let cutoff = Calendar.current.startOfDay(for: now).timeIntervalSince1970 - Week.keepFor
         state.history = h.filter { (Double($0.key) ?? 0) > cutoff }
     }
     /// Keeps today's "3 of 8 done" in the history (yesterday's checked-off items get cleared at the start of a new day).
@@ -526,6 +615,12 @@ final class Store: ObservableObject {
         bumpStats { $0.tasksDone = done; $0.tasksTotal = total }
     }
     func stats(_ key: String) -> DayStats { state.history?[key] ?? DayStats() }
+    /// The furthest week back with anything recorded, so the stats card stops there.
+    func oldestWeekBack() -> Int {
+        let logged = (state.history ?? [:]).filter { $0.value != DayStats() }.map(\.key)
+        let focused = (state.progress?.byDay ?? [:]).filter { $0.value > 0 }.map(\.key)
+        return Week.oldestBack(days: logged + focused)
+    }
 
     /// Drops Today items with no text (except the one you're typing in).
     func removeEmptyTasks(except keep: UUID? = nil) {
@@ -637,12 +732,16 @@ final class Store: ObservableObject {
     func renameTask(_ id: UUID, _ text: String) {
         if let i = state.tasks.firstIndex(where: { $0.id == id }) { state.tasks[i].text = text }
     }
-    /// Move `id` into `target`'s spot (drag-to-reorder). Dropping it in another section takes that section's label.
-    func moveTask(_ id: UUID, onto target: UUID) {
-        guard let from = state.tasks.firstIndex(where: { $0.id == id }),
-              let to = state.tasks.firstIndex(where: { $0.id == target }), from != to else { return }
-        if state.tasks[from].kind != state.tasks[to].kind { state.tasks[from].area = state.tasks[to].kind }
-        state.tasks.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+    /// Saves Today's new order after a drag. What was carried takes the section of the heading it landed under.
+    func reorderToday(_ lines: [DragKey], carried: [DragKey]) { state.tasks = Self.reordered(state.tasks, lines, carried: carried) }
+    nonisolated static func reordered(_ tasks: [TaskItem], _ lines: [DragKey], carried: [DragKey]) -> [TaskItem] {
+        var out = inOrder(tasks, lines.compactMap(\.rowID))
+        var area: Area?
+        for line in lines {
+            if case .head(let a) = line { area = a }
+            else if carried.contains(line), let area, let i = out.firstIndex(where: { $0.id == line.rowID }), out[i].kind != area { out[i].area = area }
+        }
+        return out
     }
     func setIndent(_ id: UUID, _ on: Bool) {
         guard let i = state.tasks.firstIndex(where: { $0.id == id }), (state.tasks[i].indent == true) != on else { return }

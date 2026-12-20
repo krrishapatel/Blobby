@@ -20,10 +20,10 @@ final class BarUI: ObservableObject {
     weak var window: NSWindow?
     @Published var expanded = false {
         // reopen on Today, with Upcoming folded and Notes back to page 1 at its normal size (switching tabs keeps them)
-        didSet { if !expanded { showUpcoming = false; laterNotesHeight = 84; tab = .today; notePage = 0; showStats = false } }
+        didSet { if !expanded { showUpcoming = false; laterNotesHeight = NoteFormat.height(lines: 4); tab = .today; notePage = 0; showStats = false } }
     }
     @Published var notesExpanded = false
-    @Published var laterNotesHeight: CGFloat = 84   // drag the bottom edge to change
+    @Published var laterNotesHeight: CGFloat = NoteFormat.height(lines: 4)   // drag the bottom edge to change
     @Published var showStats = false                // the week's stats card (tap the hours line)
     @Published var notePage = 0                     // which note page is on top
     @Published var confirmingEnd = false
@@ -115,18 +115,19 @@ struct GoalsBarView: View {
     @State private var phrase = ""
     @State private var phraseError = false
     @State private var newTask = ""
-    @State private var dragging: UUID?
-    @State private var dragID: UUID?               // Today row being dragged
-    @State private var dragShift: CGSize = .zero    // how far it's lifted from its spot
-    @State private var dragOrigin: CGRect = .zero
-    @State private var dragStartIndent = false
-    @State private var rowFrames: [UUID: CGRect] = [:]
-    @State private var draggingGoal: UUID?
+    // one per list; not observed here, so a drag only redraws the rows
+    @State private var todayDrag = ListDrag()
+    @State private var laterDrag = ListDrag()
+    @State private var goalDrag = ListDrag()
     @State private var newGoal = ""
     @State private var newLater = ""
     @State private var renamingPage: Int?
     @State private var pageName = ""
-    @State private var confirmDeletePage: Int?
+    @State private var showDeleted = false          // Notes: the Recently deleted list instead of the page
+    @State private var confirmClearDeleted = false
+    @State private var confirmForget: UUID?          // one Recently Deleted page waiting on "delete for good?"
+    @State private var clearAskWatch: [Any] = []     // while "delete these for good?" is up: any other click means no
+    @ObservedObject private var fmt = NoteFormat.shared
     @State private var draggingPage: (id: UUID, from: Int)?   // a page dot being dragged to reorder
     @FocusState private var pageNameFocused: Bool
     @State private var morningAnswer = ""
@@ -420,6 +421,7 @@ struct GoalsBarView: View {
                 Text("The big stuff you're working toward. Blobby will remind you of these when you lock in or get distracted.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            VStack(alignment: .leading, spacing: 8) {
             ForEach(store.goals) { g in
                 let editing = ui.editingGoal == g.id
                 HStack(alignment: .top, spacing: 8) {
@@ -479,16 +481,13 @@ struct GoalsBarView: View {
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
                 .modifier(TracksEditFrame(ui: ui, active: editing))
                 .contentShape(Rectangle())
-                .onDrag {
-                    draggingGoal = g.id
-                    clearDragWhenMouseUp()
-                    return NSItemProvider(object: g.id.uuidString as NSString)
-                }
-                .opacity(draggingGoal == g.id ? 0.4 : 1)
-                .onDrop(of: [UTType.text], delegate: ReorderDropDelegate(target: g.id, dragging: $draggingGoal) { from, to in
-                    store.moveGoal(from, onto: to)
-                })
+                .modifier(DragRow(drag: goalDrag, key: .row(g.id), space: "goals"))
+                .simultaneousGesture(rowDrag(goalDrag, .row(g.id), order: { store.goals.map { .row($0.id) } }) { order, _, _ in
+                    store.reorderGoals(order.compactMap(\.rowID))
+                }, including: editing ? .subviews : .all)
             }
+            }
+            .modifier(DragList(drag: goalDrag, space: "goals"))
             .onChange(of: goalFocus) {
                 // clicked away from the goal being edited → back to compact; an emptied goal is removed
                 guard goalFocus == nil, let id = ui.editingGoal else { return }
@@ -562,6 +561,20 @@ struct GoalsBarView: View {
                 TextField("exam, homework, interview prep…", text: $goalText)
                     .focused($mainField, equals: .lockIn)
                     .textFieldStyle(.roundedBorder)
+                    .overlay { completionGhost }
+                    .onKeyPress(.tab) {
+                        guard let full = completion else { return .ignored }
+                        goalText = full
+                        return .handled
+                    }
+                    // → does the same, but only at the end of the text (anywhere else it just moves the cursor)
+                    .onKeyPress(keys: [.rightArrow]) { press in
+                        guard press.modifiers.isDisjoint(with: [.shift, .command, .option, .control]),
+                              let full = completion, let tv = Self.activeTextView(),
+                              tv.selectedRange() == NSRange(location: (tv.string as NSString).length, length: 0) else { return .ignored }
+                        goalText = full
+                        return .handled
+                    }
                     .onSubmit(startFromField)
                 // native menu (arrow keys, type-to-jump, drag-select) behind a cute pink pill
                 Menu {
@@ -594,7 +607,7 @@ struct GoalsBarView: View {
                     Text("Want your phone silenced while you're locked in?").font(.caption).foregroundStyle(.tertiary)
                     Button("Set it up") { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Shortcuts.app")) }
                         .buttonStyle(.link).font(.caption)
-                        .help("Make two shortcuts named “Blobby Focus On” and “Blobby Focus Off” (Set Focus → Do Not Disturb on/off)")
+                        .help("Make a shortcut named “Blobby Focus On” (Set Focus → Do Not Disturb on)")
                 }
             }
             let kws = Keywords.extract(goalText)
@@ -605,6 +618,28 @@ struct GoalsBarView: View {
                 }
             }
         }
+    }
+
+    /// The to-do from Today that finishes what you're typing in the lock-in box.
+    private var completion: String? {
+        guard mainField == .lockIn else { return nil }
+        return Completion.match(goalText, in: todayLines.compactMap { if case .task(let t, _) = $0, !t.done { return t.text }; return nil })
+    }
+
+    /// The rest of that to-do in faded text right after the cursor, with a small "tab" at the end.
+    private var completionGhost: some View {
+        let typed = (goalText as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]).width
+        let rest = completion.map { String($0.dropFirst(goalText.count)) } ?? ""
+        return HStack(spacing: 6) {
+            Text(rest).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 0)
+            Text("tab").font(.system(size: 10, weight: .medium, design: .rounded))
+        }
+        .foregroundStyle(.tertiary)
+        .padding(.leading, 7 + typed).padding(.trailing, 7)
+        .opacity(rest.isEmpty || typed > 150 ? 0 : 1)   // no room left to show it
+        .animation(.easeOut(duration: 0.15), value: rest.isEmpty)
+        .allowsHitTesting(false)
     }
 
     private func startFromField() {
@@ -936,13 +971,6 @@ struct GoalsBarView: View {
         .onAppear { if canvasURLField.isEmpty { canvasURLField = feeds.canvasBase } }
     }
 
-    /// A drop outside the list never calls performDrop, so watch for the mouse coming up and un-fade the row.
-    private func clearDragWhenMouseUp() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            if NSEvent.pressedMouseButtons == 0 { dragging = nil; draggingGoal = nil } else { clearDragWhenMouseUp() }
-        }
-    }
-
     // MARK: Later: someday stuff + notes
     private var backlogSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -950,6 +978,7 @@ struct GoalsBarView: View {
                 if store.backlog.isEmpty {
                     Text("Stuff you'll get to, just not today.").font(.caption).foregroundStyle(.tertiary)
                 }
+                VStack(alignment: .leading, spacing: 5) {
                 ForEach(store.backlog) { t in
                     HStack(alignment: .top, spacing: 8) {
                         Circle().fill(Palette.stroke.opacity(0.6)).frame(width: 5, height: 5).padding(.top, 7)
@@ -989,16 +1018,13 @@ struct GoalsBarView: View {
                     .font(.system(size: 13))
                     .modifier(TracksEditFrame(ui: ui, active: ui.editingTask == t.id))
                     .contentShape(Rectangle())
-                    .onDrag {
-                        dragging = t.id
-                        clearDragWhenMouseUp()
-                        return NSItemProvider(object: t.id.uuidString as NSString)
-                    }
-                    .opacity(dragging == t.id ? 0.4 : 1)
-                    .onDrop(of: [UTType.text], delegate: ReorderDropDelegate(target: t.id, dragging: $dragging) { from, to in
-                        store.moveLater(from, onto: to)
-                    })
+                    .modifier(DragRow(drag: laterDrag, key: .row(t.id), space: "later"))
+                    .simultaneousGesture(rowDrag(laterDrag, .row(t.id), order: { store.backlog.map { .row($0.id) } }) { order, _, _ in
+                        store.reorderLater(order.compactMap(\.rowID))
+                    }, including: ui.editingTask == t.id ? .subviews : .all)
                 }
+                }
+                .modifier(DragList(drag: laterDrag, space: "later"))
                 HStack(spacing: 8) {
                     Image(systemName: "plus").font(.system(size: 11)).foregroundStyle(.tertiary)
                     TextField("Add something for later", text: $newLater)
@@ -1027,12 +1053,6 @@ struct GoalsBarView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text("Notes").font(.system(size: 14, weight: .semibold, design: .rounded))
-                if let k = confirmDeletePage, pages.indices.contains(k) {
-                    Text("delete this page?").font(.caption).foregroundStyle(.secondary)
-                    Button("yes") { store.deleteNotePage(k); ui.notePage = max(0, min(ui.notePage, store.notePages.count - 1)); confirmDeletePage = nil }
-                        .buttonStyle(.plain).font(.caption).foregroundStyle(Palette.stroke)
-                    Button("no") { confirmDeletePage = nil }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
-                }
                 Spacer()
                 HStack(spacing: 5) {
                     ForEach(Array(pages.enumerated()), id: \.element.id) { k, p in
@@ -1042,10 +1062,10 @@ struct GoalsBarView: View {
                             .frame(width: 4, height: 4)
                             .scaleEffect(draggingPage?.id == p.id ? 1.6 : 1)
                             .contentShape(Circle().inset(by: -5))
-                            .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { ui.notePage = k }; renamingPage = nil; confirmDeletePage = nil }
+                            .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { ui.notePage = k; showDeleted = false }; renamingPage = nil; confirmClearDeleted = false }
                             .gesture(DragGesture(minimumDistance: 3)
                                 .onChanged { v in
-                                    if draggingPage == nil { draggingPage = (p.id, k); confirmDeletePage = nil }
+                                    if draggingPage == nil { draggingPage = (p.id, k) }
                                     guard let d = draggingPage else { return }
                                     let all = store.notePages
                                     let target = max(0, min(all.count - 1, d.from + Int((v.translation.width / 9).rounded())))
@@ -1060,10 +1080,10 @@ struct GoalsBarView: View {
                             .help("page \(k + 1) · drag to reorder")
                             .contextMenu {
                                 if pages.count > 1 {
-                                    Button("Delete page") {
-                                        if p.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                            store.deleteNotePage(k); ui.notePage = max(0, min(ui.notePage, store.notePages.count - 1))
-                                        } else { ui.notePage = k; confirmDeletePage = k }
+                                    Button("Delete page") {   // no "are you sure": it can come back from Recently Deleted
+                                        let cur = ui.notePage
+                                        store.deleteNotePage(k)
+                                        ui.notePage = max(0, min(k < cur ? cur - 1 : cur, store.notePages.count - 1))
                                     }
                                 }
                             }
@@ -1071,16 +1091,30 @@ struct GoalsBarView: View {
                     if pages.count < Store.maxNotePages {
                         Button {
                             if let k = store.addNotePage() {
-                                withAnimation(.easeInOut(duration: 0.2)) { ui.notePage = k }
+                                withAnimation(.easeInOut(duration: 0.2)) { ui.notePage = k; showDeleted = false }
                             }
                         } label: { Image(systemName: "plus").font(.system(size: 6, weight: .bold)) }
                             .buttonStyle(.plain).foregroundStyle(Palette.stroke).help("New page")
                     }
+                    if !store.recentlyDeleted.isEmpty || showDeleted {
+                        Button { withAnimation(.easeInOut(duration: 0.15)) { showDeleted.toggle() } } label: {
+                            Image(systemName: showDeleted ? "xmark" : "trash")
+                                .font(.system(size: 7, weight: .semibold))
+                                .frame(width: 10, height: 12).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Palette.stroke)
+                        .help(showDeleted ? "Back to your notes" : "Recently Deleted pages")
+                    }
                 }
                 .padding(.trailing, 2)
             }
+            if showDeleted {
+                deletedList
+            } else {
             ZStack(alignment: .topLeading) {
                 LinkTextView(text: Binding(get: { store.notePages.indices.contains(i) ? store.notePages[i].text : "" }, set: { store.setNoteText(i, $0) }),
+                             styles: Binding(get: { store.notePages.indices.contains(i) ? (store.notePages[i].styles ?? []) : [] }, set: { store.setNoteStyles(i, $0) }),
                              linkColor: NSColor(Palette.stroke))
                     .padding(6)
                 if page.text.isEmpty {
@@ -1089,13 +1123,197 @@ struct GoalsBarView: View {
                         .allowsHitTesting(false)
                 }
             }
+            .overlay(alignment: .topLeading) {
+                // formatting only shows up while you have text selected, just above it
+                if let r = fmt.selRect {
+                    GeometryReader { g in
+                        let w: CGFloat = fmt.pick == "color" ? 136 : fmt.pick == "font" ? 122 : 124, h: CGFloat = 22
+                        let x = min(max(0, r.minX + 6), max(0, g.size.width - w))
+                        let above = r.minY + 6 - h - 3
+                        let y = above >= -h / 2 ? above : r.maxY + 6 + 3
+                        formatBar
+                            .frame(width: w, height: h)
+                            .background(GeometryReader { b in
+                                Color.clear
+                                    .onAppear { fmt.barFrame = b.frame(in: .global) }
+                                    .onChange(of: b.frame(in: .global)) { _, f in fmt.barFrame = f }
+                            })
+                            .offset(x: x, y: y)
+                    }
+                    .transition(.opacity)
+                }
+            }
             .id(page.id)
             .transition(.opacity)   // same crossfade as switching Today / Later / Goals
             .frame(height: ui.laterNotesHeight)
             .overlay(alignment: .bottom) { NotesResizeEdge(ui: ui) }
             .background(sheet(0.18))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.stroke.opacity(0.25), lineWidth: 0.5))
+            }
         }
+    }
+
+    // MARK: Notes formatting: B I U S, color, font (also Cmd+B / Cmd+I / Cmd+U / Cmd+Shift+X)
+    private var formatBar: some View {
+        HStack(spacing: 2) {
+            if fmt.pick != nil {
+                Button { fmt.pick = nil } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 8, weight: .semibold))
+                        .frame(width: 12, height: 18).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary).help("Back")
+            }
+            if fmt.pick == "color" {
+                // tap a dot to color the selected text; the first one goes back to normal
+                ForEach([nil] + NoteFormat.colors.map { Optional($0) }, id: \.self) { name in
+                    Button { fmt.setColor(name) } label: {
+                        Circle().fill(Color(nsColor: NoteFormat.nsColor(name)))
+                            .overlay(Circle().stroke(fmt.color == name ? Palette.stroke : Color.primary.opacity(0.15), lineWidth: fmt.color == name ? 1.5 : 0.5))
+                            .frame(width: 10, height: 10)
+                            .frame(width: 15, height: 18).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(NoteFormat.label(name))
+                }
+            } else if fmt.pick == "font" {
+                ForEach([nil] + NoteFormat.fonts.map { Optional($0.name) }, id: \.self) { name in
+                    Button { fmt.setFont(name) } label: {
+                        Text("Aa").font(Font(NoteFormat.nsFont(name, bold: false, italic: false).withSize(11)))
+                            .foregroundStyle(fmt.font == name ? Palette.stroke : Color.secondary)
+                            .frame(width: 24, height: 18).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(name.flatMap { n in NoteFormat.fonts.first { $0.name == n }?.label } ?? "Normal")
+                }
+            } else {
+                ForEach(NoteFormat.Flag.allCases, id: \.self) { f in
+                    Button { fmt.toggle(f) } label: { formatLabel(f) }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(fmt.on.contains(f) ? Palette.stroke : Color.secondary)
+                        .background(RoundedRectangle(cornerRadius: 3).fill(fmt.on.contains(f) ? Palette.fill.opacity(0.5) : .clear))
+                        .help(["b": "Bold (⌘B)", "i": "Italic (⌘I)", "u": "Underline (⌘U)", "s": "Strikethrough (⇧⌘X)"][f.rawValue] ?? "")
+                }
+                Button { fmt.pick = "color" } label: {
+                    Circle().fill(AngularGradient(colors: ["accent", "soft", "mauve", "plum", "deep", "accent"].map { Color(nsColor: NoteFormat.nsColor($0)) }, center: .center))
+                        .overlay(Circle().fill(Color(nsColor: NoteFormat.nsColor(fmt.color))).padding(2.5).opacity(fmt.color == nil ? 0 : 1))
+                        .frame(width: 10, height: 10)
+                        .frame(width: 16, height: 18).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("Text color")
+                Button { fmt.pick = "font" } label: {
+                    Text("Aa").font(Font(NoteFormat.nsFont(fmt.font, bold: false, italic: false).withSize(10)))
+                        .foregroundStyle(fmt.font == nil ? Color.secondary : Palette.stroke)
+                        .frame(width: 18, height: 18).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("Font")
+            }
+        }
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .windowBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Palette.stroke.opacity(0.3), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
+    }
+    private func formatLabel(_ f: NoteFormat.Flag) -> some View {
+        let t: Text
+        switch f {
+        case .b: t = Text("B").bold()
+        case .i: t = Text("I").italic()
+        case .u: t = Text("U").underline()
+        case .s: t = Text("S").strikethrough()
+        }
+        return t.font(.system(size: 11, weight: f == .b ? .bold : .medium))
+            .frame(width: 15, height: 16).contentShape(Rectangle())
+    }
+
+    // MARK: Notes: Recently deleted (30 days)
+    private var deletedList: some View {
+        let gone = Array(store.recentlyDeleted.reversed())
+        let full = store.notePages.count >= Store.maxNotePages
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Recently Deleted").font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                    if confirmClearDeleted {
+                        Text("delete these for good?").font(.system(size: 10)).foregroundStyle(.secondary)
+                        Button("yes") {
+                            store.clearDeletedNotes(); confirmClearDeleted = false
+                            withAnimation(.easeInOut(duration: 0.15)) { showDeleted = false }
+                        }
+                        .buttonStyle(.plain).font(.system(size: 10, weight: .medium)).foregroundStyle(Palette.stroke)
+                        Button("no") { confirmClearDeleted = false }
+                            .buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(.secondary)
+                    } else {
+                        Text(full ? "at the page limit, delete one to restore" : "kept for 30 days").font(.system(size: 10)).foregroundStyle(.tertiary)
+                        if !gone.isEmpty {
+                            Button("clear all") { confirmForget = nil; confirmClearDeleted = true }
+                                .buttonStyle(.plain).font(.system(size: 10, weight: .medium)).foregroundStyle(Palette.stroke)
+                        }
+                    }
+                }
+                if gone.isEmpty {
+                    Text("nothing here").font(.system(size: 12)).foregroundStyle(.tertiary)
+                }
+                ForEach(gone) { p in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(p.name).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                            Text(p.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? "")
+                                .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 6)
+                        if confirmForget == p.id {
+                            Text("for good?").font(.system(size: 10)).foregroundStyle(.secondary)
+                            Button("yes") { store.forgetDeletedPage(p.id); confirmForget = nil
+                                if store.recentlyDeleted.isEmpty { withAnimation(.easeInOut(duration: 0.15)) { showDeleted = false } } }
+                                .buttonStyle(.plain).font(.system(size: 10, weight: .medium)).foregroundStyle(Palette.stroke)
+                            Button("no") { confirmForget = nil }
+                                .buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(.secondary)
+                        } else {
+                        Text(Self.ago(p.deletedAt)).font(.system(size: 10)).foregroundStyle(.tertiary)
+                        Button("restore") {
+                            if let k = store.restoreNotePage(p.id) {
+                                withAnimation(.easeInOut(duration: 0.2)) { ui.notePage = k; showDeleted = false }
+                            }
+                        }
+                        .buttonStyle(.plain).font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(full ? Color.secondary : Palette.stroke).disabled(full)
+                        Button { confirmClearDeleted = false; confirmForget = p.id } label: {
+                            Image(systemName: "xmark").font(.system(size: 8, weight: .semibold))
+                                .frame(width: 12, height: 12).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.secondary).help("Delete for good")
+                        }
+                    }
+                }
+            }
+            .padding(8)
+        }
+        .frame(height: max(ui.laterNotesHeight, 90))
+        .onChange(of: confirmClearDeleted || confirmForget != nil) { _, asking in
+            clearAskWatch.forEach { NSEvent.removeMonitor($0) }
+            clearAskWatch = []
+            guard asking else { return }
+            // after the click lands (so "yes" still works), anything that wasn't yes counts as no
+            let no = { DispatchQueue.main.async { confirmClearDeleted = false; confirmForget = nil } }
+            if let m = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .rightMouseDown], handler: { e in no(); return e }) {
+                clearAskWatch.append(m)
+            }
+            if let m = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { _ in no() }) {
+                clearAskWatch.append(m)
+            }
+        }
+        .onDisappear { confirmClearDeleted = false; confirmForget = nil }
+        .background(sheet(0.18))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Palette.stroke.opacity(0.25), lineWidth: 0.5))
+    }
+    private static func ago(_ d: Date?) -> String {
+        guard let d else { return "" }
+        let s = Date().timeIntervalSince(d)
+        if s < 3600 { return "\(max(1, Int(s / 60)))m ago" }
+        if s < 86400 { return "\(Int(s / 3600))h ago" }
+        return "\(Int(s / 86400))d ago"
     }
 
     /// One sticky page: solid underneath so the pages behind don't show through, tinted with the theme.
@@ -1257,37 +1475,34 @@ struct GoalsBarView: View {
         .font(.system(size: 13))
         .modifier(TracksEditFrame(ui: ui, active: ui.editingTask == t.id))
         .contentShape(Rectangle())
-        .background(GeometryReader { g in Color.clear.preference(key: RowFramesKey.self, value: [t.id: g.frame(in: .global)]) })
-        // drag the row itself: it stays in the list, up/down reorders, a little sideways indents
-        .offset(dragID == t.id ? dragShift : .zero)
-        .scaleEffect(dragID == t.id ? 1.02 : 1)
-        .zIndex(dragID == t.id ? 1 : 0)
-        .simultaneousGesture(rowDrag(t), including: ui.editingTask == t.id ? .subviews : .all)
+        .modifier(DragRow(drag: todayDrag, key: .row(t.id), space: "today"))
+        .simultaneousGesture(rowDrag(todayDrag, .row(t.id), order: { todayLines.map(\.id) }, carry: {
+            // a main item brings its sub-items along
+            let lines = todayLines
+            guard !indented, let i = lines.firstIndex(where: { $0.id == .row(t.id) }) else { return 1 }
+            return 1 + lines[(i + 1)...].prefix { $0.indented }.count
+        }, floor: 1, indented: indented) { order, carried, indent in
+            store.reorderToday(order, carried: carried)
+            if let indent { store.setIndent(t.id, indent) }
+        }, including: ui.editingTask == t.id ? .subviews : .all)
     }
 
-    private func rowDrag(_ t: TaskItem) -> some Gesture {
+    /// Drag a row: it follows the mouse, the others slide out of the way, and the list itself only changes when you let go.
+    /// `carry` = how many rows move together, `floor` = first spot a row can land in, `indented` = sideways tucks it in or out.
+    private func rowDrag(_ drag: ListDrag, _ key: DragKey, order: @escaping () -> [DragKey], carry: @escaping () -> Int = { 1 },
+                         floor: Int = 0, indented: Bool? = nil,
+                         drop: @escaping (_ order: [DragKey], _ carried: [DragKey], _ indent: Bool?) -> Void) -> some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .global)
             .onChanged { v in
-                if dragID != t.id {
-                    dragID = t.id
-                    dragOrigin = rowFrames[t.id] ?? .zero
-                    dragStartIndent = t.indent == true
-                }
-                let y = dragOrigin.midY + v.translation.height
-                // passed into another row → swap with it right away
-                if let other = rowFrames.first(where: { $0.key != t.id && $0.value.minY + 3 < y && y < $0.value.maxY - 3 })?.key {
-                    withAnimation(.easeOut(duration: 0.12)) { store.moveTask(t.id, onto: other) }
-                }
-                let dx = v.translation.width
-                let want = dx > 16 ? true : (dx < -16 ? false : dragStartIndent)
-                if (store.state.tasks.first { $0.id == t.id }?.indent == true) != want {
-                    withAnimation(.easeOut(duration: 0.12)) { store.setIndent(t.id, want) }
-                }
-                let home = rowFrames[t.id] ?? dragOrigin
-                dragShift = CGSize(width: max(-8, min(12, dx * 0.3)), height: y - home.midY)
+                if drag.lead != key { drag.begin(key, order: order(), carry: carry(), floor: floor, indented: indented) }
+                drag.move(v.translation)
             }
             .onEnded { _ in
-                withAnimation(.easeOut(duration: 0.15)) { dragID = nil; dragShift = .zero }
+                guard drag.lead == key else { return }
+                withAnimation(ListDrag.settle) {
+                    let r = drag.finish()
+                    drop(r.order, r.carried, r.indent)
+                }
             }
     }
 
@@ -1322,12 +1537,23 @@ struct GoalsBarView: View {
         return true
     }
 
+    /// Today as one list, top to bottom: each section's heading, then its items.
+    /// Finished main items sink to the bottom with their sub-items; a finished sub-item stays under its main item.
+    private var todayLines: [TodayLine] {
+        let shown = Store.doneLast(store.todayTasks)
+        return Area.allCases.flatMap { area -> [TodayLine] in
+            let items = shown.filter { $0.kind == area }
+            guard !items.isEmpty else { return [] }
+            // an indented item only shows indented when there's something above it in its section
+            return [.head(area, done: items.filter(\.done).count, total: items.count, first: area == shown.first?.kind)]
+                + items.enumerated().map { k, t in .task(t, indented: k > 0 && t.indent == true) }
+        }
+    }
+
     private var todaySection: some View {
         let open = store.todayTasks.filter { !$0.done }
         let done = store.todayTasks.filter { $0.done }
         let ordered = open + done
-        // finished main items sink to the bottom with their sub-items; a finished sub-item stays under its main item
-        let shown = Store.doneLast(store.todayTasks)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("Get Done Today").font(.system(size: 14, weight: .semibold, design: .rounded))
@@ -1342,22 +1568,24 @@ struct GoalsBarView: View {
             }
             VStack(alignment: .leading, spacing: 5) {
                 // School / Growth / Life, each only when it has something in it
+                // (one flat list, so an item can glide from one section to another)
                 VStack(alignment: .leading, spacing: 5) {
-                ForEach(Area.allCases, id: \.self) { area in
-                    let items = shown.filter { $0.kind == area }
-                    if !items.isEmpty {
-                        HStack(spacing: 5) {
-                            Circle().fill(area.color).frame(width: 6, height: 6)
-                            Text(area.title).font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
-                            Text("\(items.filter(\.done).count)/\(items.count)").font(.system(size: 10)).foregroundStyle(.tertiary)
+                    ForEach(todayLines) { line in
+                        switch line {
+                        case .head(let area, let done, let total, let first):
+                            HStack(spacing: 5) {
+                                Circle().fill(area.color).frame(width: 6, height: 6)
+                                Text(area.title).font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
+                                Text("\(done)/\(total)").font(.system(size: 10)).foregroundStyle(.tertiary)
+                            }
+                            .padding(.top, first ? 0 : 4)
+                            .modifier(DragRow(drag: todayDrag, key: line.id, space: "today"))
+                        case .task(let t, let indented):
+                            todayRow(t, indented: indented)
                         }
-                        .padding(.top, area == shown.first?.kind ? 0 : 4)
-                        // an indented item only shows indented when there's something above it in its section
-                        ForEach(Array(items.enumerated()), id: \.element.id) { k, t in todayRow(t, indented: k > 0 && t.indent == true) }
                     }
                 }
-                }
-                .onPreferenceChange(RowFramesKey.self) { rowFrames = $0 }
+                .modifier(DragList(drag: todayDrag, space: "today"))
                 // stopped typing in an item however it happened (Return, clicking away, the bar folding up): empty ones go
                 .onChange(of: ui.editingTask) { old, new in if old != nil { store.removeEmptyTasks(except: new ?? ui.pendingBlank) } }
                 .onAppear { store.removeEmptyTasks(except: ui.editingTask) }
@@ -1502,25 +1730,116 @@ struct MovesWindow: ViewModifier {
     }
 }
 
-/// Live reorder while dragging one row over another (used for goals).
-struct ReorderDropDelegate: DropDelegate {
-    let target: UUID
-    @Binding var dragging: UUID?
-    let move: (UUID, UUID) -> Void
-
-    func dropEntered(info: DropInfo) {
-        guard let d = dragging, d != target else { return }
-        withAnimation(.easeInOut(duration: 0.15)) { move(d, target) }
+/// A line in Today: a section heading or an item.
+enum TodayLine: Identifiable {
+    case head(Area, done: Int, total: Int, first: Bool)
+    case task(TaskItem, indented: Bool)
+    var id: DragKey {
+        switch self { case .head(let a, _, _, _): return .head(a); case .task(let t, _): return .row(t.id) }
     }
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-    func performDrop(info: DropInfo) -> Bool { dragging = nil; return true }
+    var indented: Bool { if case .task(_, let i) = self { return i }; return false }
 }
 
-/// Live reorder while dragging a Today item over another one.
-/// Where each Today row sits on screen, for dragging.
-struct RowFramesKey: PreferenceKey {
-    static var defaultValue: [UUID: CGRect] = [:]
-    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) { value.merge(nextValue()) { $1 } }
+/// Finishing what you type from a list of to-dos.
+enum Completion {
+    /// The first one that starts with what's typed (any case) and has more to add.
+    static func match(_ typed: String, in options: [String]) -> String? {
+        guard !typed.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return options.lazy.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { $0.count > typed.count && $0.prefix(typed.count).lowercased() == typed.lowercased() }
+    }
+}
+
+/// Holds one list's drag. Positions are measured once, when the drag starts, and nothing is reordered until it ends.
+@MainActor
+final class ListDrag: ObservableObject {
+    static let settle = Animation.spring(response: 0.26, dampingFraction: 0.86)
+    @Published private(set) var lead: DragKey?               // the row under the mouse
+    @Published private(set) var carried: Set<DragKey> = []   // it, plus any sub-items coming along
+    @Published private(set) var lift: CGFloat = 0            // how far they've moved with the mouse
+    @Published private(set) var side: CGFloat = 0            // tucked in / out preview
+    @Published private(set) var shifts: [DragKey: CGFloat] = [:]   // the other rows making room
+    private(set) var height: CGFloat = 0                     // of everything carried
+    var spots: [DragKey: CGRect] = [:]                       // where every row sits when nothing is dragged
+    private var order: [DragKey] = [], block = 0..<0, frames: [CGRect] = [], floor = 0, steps = 0
+    private var indented: Bool?, indent: Bool?
+
+    func begin(_ key: DragKey, order all: [DragKey], carry: Int, floor: Int, indented: Bool?) {
+        cancel()
+        order = all.filter { spots[$0] != nil }
+        guard let i = order.firstIndex(of: key) else { return }
+        frames = order.map { spots[$0]! }
+        block = i..<min(order.count, i + max(1, carry))
+        self.floor = floor; self.indented = indented; indent = indented
+        height = frames[block.upperBound - 1].maxY - frames[i].minY
+        lead = key; carried = Set(order[block])
+    }
+    func move(_ by: CGSize) {
+        guard lead != nil else { return }
+        lift = by.height
+        let now = DragMath.steps(frames, block: block, dy: by.height, floor: floor)
+        if now != steps {
+            steps = now
+            let s = DragMath.shifts(frames, block: block, steps: now)
+            withAnimation(Self.settle) { shifts = Dictionary(uniqueKeysWithValues: s.map { (order[$0.key], $0.value) }) }
+        }
+        if let was = indented {
+            let want = by.width > 16 ? true : by.width < -16 ? false : was
+            if want != indent {
+                indent = want
+                withAnimation(Self.settle) { side = want == was ? 0 : want ? 24 : -24 }
+            }
+        }
+    }
+    /// The new order (headings included), what was carried, and whether to tuck it in or out. Clears the drag.
+    func finish() -> (order: [DragKey], carried: [DragKey], indent: Bool?) {
+        let r = (DragMath.moved(order, block: block, steps: steps), Array(order[block]), indent == indented ? nil : indent)
+        cancel()
+        return r
+    }
+    func cancel() {
+        guard lead != nil else { return }
+        lead = nil; carried = []; lift = 0; side = 0; shifts = [:]; steps = 0; indent = nil
+    }
+}
+
+/// Goes on the stack around draggable rows: gives them a shared ruler and collects where they sit.
+struct DragList: ViewModifier {
+    let drag: ListDrag
+    let space: String
+    func body(content: Content) -> some View {
+        content
+            .coordinateSpace(name: space)
+            .onPreferenceChange(DragSpotsKey.self) { spots in MainActor.assumeIsolated { drag.spots = spots } }
+            .onAppear { drag.cancel() }   // the bar folded up mid-drag
+    }
+}
+
+/// Goes on each row: moves it with the mouse, or out of the way.
+struct DragRow: ViewModifier {
+    @ObservedObject var drag: ListDrag
+    let key: DragKey
+    let space: String
+    func body(content: Content) -> some View {
+        let up = drag.carried.contains(key), leads = drag.lead == key
+        content
+            .background(alignment: .top) {
+                // same color as the list, so there's no visible card; it only hides the row being passed underneath
+                Rectangle().fill(Color(nsColor: .windowBackgroundColor))
+                    .overlay(Palette.fill.opacity(space == "goals" ? 0 : 0.18))   // goals sit straight on the window
+                    .frame(height: leads ? drag.height : nil)
+                    .opacity(leads ? 1 : 0)
+            }
+            .offset(x: up ? drag.side : 0, y: up ? drag.lift : drag.shifts[key] ?? 0)
+            // measured outside the offset, so moving a row never changes where it's counted as sitting
+            .background(GeometryReader { g in Color.clear.preference(key: DragSpotsKey.self, value: [key: g.frame(in: .named(space))]) })
+            .zIndex(leads ? 1 : up ? 2 : 0)   // sub-items sit on top of the card
+    }
+}
+
+struct DragSpotsKey: PreferenceKey {
+    static var defaultValue: [DragKey: CGRect] = [:]
+    static func reduce(value: inout [DragKey: CGRect], nextValue: () -> [DragKey: CGRect]) { value.merge(nextValue()) { $1 } }
 }
 
 final class KeyPanel: NSPanel {
@@ -1910,8 +2229,8 @@ struct StatsCard: View {
         if x.current { x.days[x.today].water = max(x.days[x.today].water, Self.waterNow) }   // glasses from before stats were kept
         x.last = lastKeys.map { store.stats($0) }
         let by = store.liveProgress().byDay ?? [:]   // includes the lock-in running right now
-        x.hours = keys.map { (by[$0] ?? 0) / 3600 }
-        x.lastHours = lastKeys.map { (by[$0] ?? 0) / 3600 }
+        x.hours = zip(keys, x.days).map { Week.focusSecs($0, by: by, stats: $1) / 3600 }
+        x.lastHours = zip(lastKeys, x.last).map { Week.focusSecs($0, by: by, stats: $1) / 3600 }
         return x
     }
 
@@ -1932,6 +2251,7 @@ struct StatsCard: View {
 
     var body: some View {
         let x = numbers
+        let oldest = store.oldestWeekBack()
         let hoursNow = x.hours.prefix(x.n).reduce(0, +), hoursBefore = x.lastHours.prefix(x.n).reduce(0, +)
         let drifts = x.days.map { Double($0.drifts) }
         let driftsNow = drifts.prefix(x.n).reduce(0, +)
@@ -1946,7 +2266,8 @@ struct StatsCard: View {
                 Button { withAnimation(.easeInOut(duration: 0.15)) { weeksBack += 1 } } label: {
                     Image(systemName: "chevron.left").font(.system(size: 9, weight: .semibold))
                 }
-                .buttonStyle(.plain).foregroundStyle(Palette.stroke).disabled(weeksBack >= 52).help("Week before")
+                .buttonStyle(.plain).foregroundStyle(Palette.stroke).help("Week before")
+                .opacity(weeksBack < oldest ? 1 : 0).disabled(weeksBack >= oldest)   // nothing recorded before this
                 Button { withAnimation(.easeInOut(duration: 0.15)) { weeksBack = max(0, weeksBack - 1) } } label: {
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                 }
@@ -1989,7 +2310,7 @@ struct StatsCard: View {
                 }
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            closedLine
+            if x.current { closedLine }   // tabs closed in the last day, so only on this week
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2228,9 +2549,12 @@ struct MonthPicker: View {
 }
 
 
-/// Plain-text notes editor that turns URLs into clickable links (opens in the browser) and keeps the cursor put.
+/// Notes editor: links turn clickable, and text can be bold / italic / underlined / struck through,
+/// colored and set in another font. Formatting is saved as runs over the plain text (see NoteStyle),
+/// and the look is rebuilt from those runs so it follows the theme and never keeps pasted-in styling.
 struct LinkTextView: NSViewRepresentable {
     @Binding var text: String
+    @Binding var styles: [NoteStyle]
     var linkColor: NSColor
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -2245,15 +2569,18 @@ struct LinkTextView: NSViewRepresentable {
         _ = tv.layoutManager
         tv.delegate = context.coordinator
         tv.drawsBackground = false
-        tv.isRichText = false
+        tv.isRichText = true
+        tv.importsGraphics = false
         tv.allowsUndo = true
-        tv.font = .systemFont(ofSize: 13)
+        tv.font = NoteFormat.baseFont
         tv.textColor = .labelColor
         tv.textContainerInset = .zero
         tv.isAutomaticQuoteSubstitutionEnabled = false
         tv.isAutomaticDashSubstitutionEnabled = false
-        tv.string = text
-        context.coordinator.styleLinks(tv, color: linkColor)
+        context.coordinator.textView = tv
+        context.coordinator.watchScroll(scroll.contentView)
+        context.coordinator.load(text, styles, into: tv)
+        NoteFormat.shared.editor = context.coordinator
         return scroll
     }
 
@@ -2262,39 +2589,339 @@ struct LinkTextView: NSViewRepresentable {
         guard let tv = scroll.documentView as? NSTextView else { return }
         if tv.string != text {
             let sel = tv.selectedRanges
-            tv.string = text
+            context.coordinator.load(text, styles, into: tv)
             let len = (text as NSString).length
             tv.selectedRanges = sel.map { r in
                 let x = r.rangeValue
                 return NSValue(range: NSRange(location: min(x.location, len), length: 0))
             }
+        } else {
+            context.coordinator.restyle(tv)   // theme may have changed
         }
-        context.coordinator.styleLinks(tv, color: linkColor)
     }
 
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        coordinator.stop()
+    }
+
+    @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: LinkTextView
+        weak var textView: NSTextView?
+        nonisolated(unsafe) private var keys: Any?
+        nonisolated(unsafe) private var clicks: Any?
+        private var scrolled: Any?
         private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-        init(_ p: LinkTextView) { parent = p }
+        init(_ p: LinkTextView) {
+            parent = p
+            super.init()
+            watchClicks()
+            // Cmd+B / I / U and Cmd+Shift+X while you're typing in the notes
+            keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in MainActor.assumeIsolated {
+                guard let self, let tv = self.textView, tv.window?.firstResponder === tv else { return e }
+                let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                let key = e.charactersIgnoringModifiers?.lowercased()
+                switch (mods, key) {
+                case ([.command], "b"): self.toggle(.b)
+                case ([.command], "i"): self.toggle(.i)
+                case ([.command], "u"): self.toggle(.u)
+                case ([.command, .shift], "x"): self.toggle(.s)
+                default: return e
+                }
+                return nil
+            } }
+        }
+        func stop() {
+            if let k = keys { NSEvent.removeMonitor(k); keys = nil }
+            if let c = clicks { NSEvent.removeMonitor(c); clicks = nil }
+            if NoteFormat.shared.editor === self { NoteFormat.shared.editor = nil; NoteFormat.shared.selRect = nil; NoteFormat.shared.pick = nil }
+            if let o = scrolled { NotificationCenter.default.removeObserver(o); scrolled = nil }
+        }
+        deinit {
+            if let k = keys { NSEvent.removeMonitor(k) }
+            if let c = clicks { NSEvent.removeMonitor(c) }
+        }
+        /// Clicking outside the notes text (and outside the format bar) lets go of the selection.
+        private func watchClicks() {
+            clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in MainActor.assumeIsolated {
+                guard let self, let tv = self.textView, tv.selectedRange().length > 0 else { return e }
+                if e.window === tv.window, let win = tv.window {
+                    let inText = tv.convert(e.locationInWindow, from: nil)
+                    if tv.visibleRect.contains(inText) { return e }
+                    let h = win.contentView?.bounds.height ?? win.frame.height
+                    let top = CGPoint(x: e.locationInWindow.x, y: h - e.locationInWindow.y)
+                    if NoteFormat.shared.barFrame.insetBy(dx: -4, dy: -4).contains(top) { return e }
+                }
+                tv.setSelectedRange(NSRange(location: tv.selectedRange().location, length: 0))
+                return e
+            } }
+        }
+
+        func watchScroll(_ clip: NSClipView) {
+            clip.postsBoundsChangedNotifications = true
+            scrolled = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if let self, NoteFormat.shared.editor === self { NoteFormat.shared.refresh(from: self) } }
+            }
+        }
+        func textDidBeginEditing(_ n: Notification) { NoteFormat.shared.editor = self }
+        func textViewDidChangeSelection(_ n: Notification) { NoteFormat.shared.refresh(from: self) }
 
         func textDidChange(_ n: Notification) {
             guard let tv = n.object as? NSTextView else { return }
+            restyle(tv)
             parent.text = tv.string
-            styleLinks(tv, color: parent.linkColor)
+            parent.styles = NoteFormat.runs(in: tv.textStorage)
+            NoteFormat.shared.refresh(from: self)
         }
 
-        func styleLinks(_ tv: NSTextView, color: NSColor) {
-            tv.linkTextAttributes = [.foregroundColor: color, .underlineStyle: NSUnderlineStyle.single.rawValue, .cursor: NSCursor.pointingHand]
+        func load(_ text: String, _ styles: [NoteStyle], into tv: NSTextView) {
+            tv.string = text
+            if let ts = tv.textStorage { NoteFormat.apply(styles, to: ts) }
+            restyle(tv)
+        }
+
+        func restyle(_ tv: NSTextView) {
+            tv.linkTextAttributes = [.foregroundColor: parent.linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue, .cursor: NSCursor.pointingHand]
             guard let ts = tv.textStorage else { return }
-            let full = NSRange(location: 0, length: ts.length)
             ts.beginEditing()
-            ts.removeAttribute(.link, range: full)
-            ts.addAttribute(.font, value: NSFont.systemFont(ofSize: 13), range: full)
-            ts.addAttribute(.foregroundColor, value: NSColor.labelColor, range: full)
+            NoteFormat.paint(ts)
+            let full = NSRange(location: 0, length: ts.length)
             Self.detector?.enumerateMatches(in: ts.string, range: full) { m, _, _ in
                 if let m, let url = m.url { ts.addAttribute(.link, value: url, range: m.range) }
             }
             ts.endEditing()
+            var typing = tv.typingAttributes
+            for (k, v) in NoteFormat.look(of: typing) { typing[k] = v }
+            typing.removeValue(forKey: .link)
+            tv.typingAttributes = typing
+        }
+
+        /// Turns a style on for the selection (or for what you type next), or off if it's all on already.
+        func toggle(_ k: NoteFormat.Flag) {
+            guard let tv = textView else { return }
+            let r = tv.selectedRange()
+            if r.length == 0 {
+                var t = tv.typingAttributes
+                if t[k.key] as? Bool == true { t.removeValue(forKey: k.key) } else { t[k.key] = true }
+                for (a, v) in NoteFormat.look(of: t) { t[a] = v }
+                tv.typingAttributes = t
+                NoteFormat.shared.refresh(from: self)
+                return
+            }
+            let allOn = NoteFormat.all(tv.textStorage, r) { $0[k.key] as? Bool == true }
+            change(tv, r) { ts in
+                if allOn { ts.removeAttribute(k.key, range: r) } else { ts.addAttribute(k.key, value: true, range: r) }
+            }
+        }
+        /// Sets (or clears, with nil) the color or font for the selection / what you type next.
+        func set(_ key: NSAttributedString.Key, _ value: String?) {
+            guard let tv = textView else { return }
+            let r = tv.selectedRange()
+            if r.length == 0 {
+                var t = tv.typingAttributes
+                if let value { t[key] = value } else { t.removeValue(forKey: key) }
+                for (a, v) in NoteFormat.look(of: t) { t[a] = v }
+                tv.typingAttributes = t
+                NoteFormat.shared.refresh(from: self)
+                return
+            }
+            change(tv, r) { ts in
+                if let value { ts.addAttribute(key, value: value, range: r) } else { ts.removeAttribute(key, range: r) }
+            }
+        }
+        /// Goes through the text view so it's undoable, then saves (textDidChange fires).
+        private func change(_ tv: NSTextView, _ r: NSRange, _ edit: (NSTextStorage) -> Void) {
+            guard let ts = tv.textStorage, tv.shouldChangeText(in: r, replacementString: nil) else { return }
+            ts.beginEditing(); edit(ts); ts.endEditing()
+            tv.didChangeText()
+            tv.window?.makeFirstResponder(tv)
+            tv.setSelectedRange(r)
         }
     }
+}
+
+/// The formatting bar talks to whichever notes page you're typing in.
+@MainActor
+final class NoteFormat: ObservableObject {
+    static let shared = NoteFormat()
+    weak var editor: LinkTextView.Coordinator? { didSet { if let e = editor { refresh(from: e) } } }
+    /// What's on where the cursor is, so the bar can light up B / I / U / S.
+    @Published var on: Set<Flag> = []
+    @Published var color: String?
+    @Published var font: String?
+    /// Where the selected text sits in the notes box (top-left origin), nil when nothing's selected.
+    @Published var selRect: CGRect? { didSet { if selRect == nil { pick = nil } } }
+    /// "color" / "font" while picking one in the little bar; back to B I U S whenever the bar goes away.
+    @Published var pick: String?
+    /// The little bar's spot in the window (SwiftUI's top-left coords), so clicks on it don't count as clicking away.
+    var barFrame: CGRect = .zero
+
+    enum Flag: String, CaseIterable { case b, i, u, s
+        var key: NSAttributedString.Key { NSAttributedString.Key("blobby.note." + rawValue) }
+    }
+    nonisolated static let colorKey = NSAttributedString.Key("blobby.note.color")
+    nonisolated static let fontKey = NSAttributedString.Key("blobby.note.font")
+
+    nonisolated static let baseSize: CGFloat = 13
+    nonisolated static var baseFont: NSFont { .systemFont(ofSize: baseSize) }
+    /// Height that shows exactly `lines` lines of plain notes text (plus the box's 6pt padding top and bottom).
+    nonisolated static func height(lines: Int) -> CGFloat {
+        let lm = NSLayoutManager()
+        return (lm.defaultLineHeight(for: .systemFont(ofSize: 13)) * CGFloat(lines) + 12).rounded(.up)
+    }
+
+    /// Text colors come from the current theme (pink or lavender), so they always match.
+    static let colors: [String] = ["accent", "deep", "soft", "mauve", "plum", "gray"]
+    nonisolated private static var lavender: Bool {
+        Thread.isMainThread ? MainActor.assumeIsolated { ThemeStore.shared.theme == .lavender } : false
+    }
+    nonisolated static func label(_ name: String?) -> String {
+        switch name {
+        case "accent": return "Theme"
+        case "deep": return lavender ? "Violet" : "Berry"
+        case "soft": return lavender ? "Lilac" : "Blush"
+        case "mauve": return lavender ? "Orchid" : "Mauve"
+        case "plum": return lavender ? "Periwinkle" : "Plum"
+        case "gray": return "Gray"
+        default: return "Normal"
+        }
+    }
+    static let fonts: [(name: String, label: String)] = [
+        ("rounded", "Rounded"), ("serif", "Serif"), ("mono", "Mono"),
+    ]
+    nonisolated static func nsColor(_ name: String?) -> NSColor {
+        switch name {
+        case "accent", "deep", "soft", "mauve", "plum", "gray":
+            let hex: UInt32
+            switch (name ?? "", lavender) {
+            case ("accent", false): hex = 0xD4547D
+            case ("deep", false):   hex = 0xA8336A
+            case ("soft", false):   hex = 0xE58AA8
+            case ("mauve", false):  hex = 0xA0628C
+            case ("plum", false):   hex = 0x7A4E8F
+            case ("gray", false):   hex = 0x9A8088
+            case ("accent", true):  hex = 0x6B57CC
+            case ("deep", true):    hex = 0x4E3AA6
+            case ("soft", true):    hex = 0xA690E8
+            case ("mauve", true):   hex = 0xB46FC4
+            case ("plum", true):    hex = 0x6F86D9
+            default:                hex = 0x8B85A3
+            }
+            return NSColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        default: return .labelColor
+        }
+    }
+    nonisolated static func nsFont(_ name: String?, bold: Bool, italic: Bool) -> NSFont {
+        var d = baseFont.fontDescriptor
+        switch name {
+        case "rounded": d = d.withDesign(.rounded) ?? d
+        case "serif": d = d.withDesign(.serif) ?? d
+        case "mono": d = d.withDesign(.monospaced) ?? d
+        default: break
+        }
+        var traits: NSFontDescriptor.SymbolicTraits = []
+        if bold { traits.insert(.bold) }
+        if italic { traits.insert(.italic) }
+        if !traits.isEmpty { d = d.withSymbolicTraits(traits) }
+        return NSFont(descriptor: d, size: baseSize) ?? baseFont
+    }
+
+    /// The visible attributes that go with a set of formatting keys.
+    nonisolated static func look(of a: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+        let on = { (f: Flag) in a[f.key] as? Bool == true }
+        var out: [NSAttributedString.Key: Any] = [
+            .font: nsFont(a[fontKey] as? String, bold: on(.b), italic: on(.i)),
+            .foregroundColor: nsColor(a[colorKey] as? String),
+        ]
+        out[.underlineStyle] = on(.u) ? NSUnderlineStyle.single.rawValue : 0
+        out[.strikethroughStyle] = on(.s) ? NSUnderlineStyle.single.rawValue : 0
+        return out
+    }
+    /// Rebuilds the look of the whole note from its formatting keys (drops anything pasted in).
+    nonisolated static func paint(_ ts: NSTextStorage) {
+        let full = NSRange(location: 0, length: ts.length)
+        var parts: [(NSRange, [NSAttributedString.Key: Any])] = []
+        ts.enumerateAttributes(in: full) { a, r, _ in
+            var keep: [NSAttributedString.Key: Any] = [:]
+            for f in Flag.allCases where a[f.key] as? Bool == true { keep[f.key] = true }
+            if let c = a[colorKey] { keep[colorKey] = c }
+            if let f = a[fontKey] { keep[fontKey] = f }
+            parts.append((r, keep.merging(look(of: keep)) { x, _ in x }))
+        }
+        for (r, a) in parts { ts.setAttributes(a, range: r) }
+    }
+    nonisolated static func apply(_ styles: [NoteStyle], to ts: NSTextStorage) {
+        let n = ts.length
+        for st in styles {
+            let loc = max(0, min(st.loc, n)), len = max(0, min(st.len, n - loc))
+            guard len > 0 else { continue }
+            let r = NSRange(location: loc, length: len)
+            if st.b == true { ts.addAttribute(Flag.b.key, value: true, range: r) }
+            if st.i == true { ts.addAttribute(Flag.i.key, value: true, range: r) }
+            if st.u == true { ts.addAttribute(Flag.u.key, value: true, range: r) }
+            if st.s == true { ts.addAttribute(Flag.s.key, value: true, range: r) }
+            if let c = st.color { ts.addAttribute(colorKey, value: c, range: r) }
+            if let f = st.font { ts.addAttribute(fontKey, value: f, range: r) }
+        }
+    }
+    /// The formatting in a note as saveable runs (adjacent identical runs merged).
+    nonisolated static func runs(in ts: NSTextStorage?) -> [NoteStyle] {
+        guard let ts else { return [] }
+        var out: [NoteStyle] = []
+        ts.enumerateAttributes(in: NSRange(location: 0, length: ts.length)) { a, r, _ in
+            let on = { (f: Flag) in a[f.key] as? Bool == true ? true : nil }
+            let st = NoteStyle(loc: r.location, len: r.length, b: on(.b), i: on(.i), u: on(.u), s: on(.s),
+                               color: a[colorKey] as? String, font: a[fontKey] as? String)
+            guard st.b != nil || st.i != nil || st.u != nil || st.s != nil || st.color != nil || st.font != nil else { return }
+            if var last = out.last, last.loc + last.len == st.loc,
+               last.b == st.b, last.i == st.i, last.u == st.u, last.s == st.s, last.color == st.color, last.font == st.font {
+                last.len += st.len
+                out[out.count - 1] = last
+            } else {
+                out.append(st)
+            }
+        }
+        return out
+    }
+    nonisolated static func all(_ ts: NSTextStorage?, _ r: NSRange, _ test: ([NSAttributedString.Key: Any]) -> Bool) -> Bool {
+        guard let ts, r.length > 0 else { return false }
+        var ok = true
+        ts.enumerateAttributes(in: r) { a, _, stop in if !test(a) { ok = false; stop.pointee = true } }
+        return ok
+    }
+
+    func refresh(from e: LinkTextView.Coordinator) {
+        guard let tv = e.textView else { return }
+        let r = tv.selectedRange()
+        let a: [NSAttributedString.Key: Any]
+        if r.length > 0, let ts = tv.textStorage, r.location < ts.length {
+            a = ts.attributes(at: r.location, effectiveRange: nil)
+        } else {
+            a = tv.typingAttributes
+        }
+        let rect = Self.rect(of: r, in: tv)
+        if rect != selRect { selRect = rect }
+        on = Set(Flag.allCases.filter { a[$0.key] as? Bool == true })
+        color = a[Self.colorKey] as? String
+        font = a[Self.fontKey] as? String
+    }
+    /// The selection's box in the visible part of the notes (nil if nothing's selected or it's scrolled away).
+    private static func rect(of r: NSRange, in tv: NSTextView) -> CGRect? {
+        guard r.length > 0, let lm = tv.layoutManager, let tc = tv.textContainer,
+              let clip = tv.enclosingScrollView?.contentView else { return nil }
+        let glyphs = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+        var box = lm.boundingRect(forGlyphRange: glyphs, in: tc)
+        // only the first line of a long selection, so the bar sits by where it starts
+        let first = lm.lineFragmentUsedRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+        if box.height > first.height + 1 { box = CGRect(x: min(box.minX, first.maxX), y: first.minY, width: first.maxX - first.minX, height: first.height)
+            box.origin.x = lm.location(forGlyphAt: glyphs.location).x }
+        box = box.offsetBy(dx: tv.textContainerOrigin.x, dy: tv.textContainerOrigin.y)
+        let inClip = tv.convert(box, to: clip)
+        let visible = inClip.offsetBy(dx: -clip.bounds.minX, dy: -clip.bounds.minY)
+        guard visible.maxY > 0, visible.minY < clip.bounds.height else { return nil }
+        return visible
+    }
+    func toggle(_ f: Flag) { editor?.toggle(f) }
+    func setColor(_ c: String?) { editor?.set(Self.colorKey, c) }
+    func setFont(_ f: String?) { editor?.set(Self.fontKey, f) }
 }

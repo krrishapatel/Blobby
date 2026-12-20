@@ -49,7 +49,7 @@ Tokens are saved in `~/Library/Application Support/Blobby/tokens.json`, readable
 
 ## Silence your phone while locked in
 
-Create two shortcuts in the Shortcuts app, named exactly `Blobby Focus On` and `Blobby Focus Off`, using the Set Focus action to turn Do Not Disturb on and off. Blobby runs them when a session starts and ends. With Share Across Devices turned on in System Settings → Focus, your iPhone goes quiet too.
+Create a shortcut in the Shortcuts app, named exactly `Blobby Focus On`, using the Set Focus action to turn Do Not Disturb on until turned off. Blobby runs it when a session starts, unless a Focus is already on, and never turns it off. With Share Across Devices turned on in System Settings → Focus, your iPhone goes quiet too.
 
 ## Shortcuts and links
 

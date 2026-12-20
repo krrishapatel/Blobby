@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// What the user is looking at right now.
 struct Ctx {
@@ -633,6 +633,36 @@ enum SelfTest {
         check("streak: next day → 2", prog.streak == 2)
         prog.add(30 * 60, now: d1.addingTimeInterval(4 * 86400))
         check("streak: skipped days → back to 1", prog.streak == 1)
+        // dragging: rows of 20, 50 (two lines), 20, 20 with 5 between; the first one is a heading
+        let rows = [CGRect(x: 0, y: 0, width: 9, height: 20), CGRect(x: 0, y: 25, width: 9, height: 50),
+                    CGRect(x: 0, y: 80, width: 9, height: 20), CGRect(x: 0, y: 105, width: 9, height: 20)]
+        check("drag: passes a row at its middle, stays below the first heading",
+              DragMath.steps(rows, block: 1..<2, dy: 14, floor: 1) == 0 && DragMath.steps(rows, block: 1..<2, dy: 16, floor: 1) == 1
+              && DragMath.steps(rows, block: 1..<2, dy: 500, floor: 1) == 2 && DragMath.steps(rows, block: 2..<3, dy: -500, floor: 1) == -1)
+        let down = (0...200).map { DragMath.steps(rows, block: 1..<2, dy: CGFloat($0), floor: 1) }
+        check("drag: never flips back while moving one way", down == down.sorted())
+        check("drag: others slide by the row's full height",
+              DragMath.shifts(rows, block: 1..<2, steps: 2) == [2: -55, 3: -55] && DragMath.shifts(rows, block: 3..<4, steps: -2) == [1: 25, 2: 25])
+        check("drag: sub-items move with their item", DragMath.moved(["h", "a", "a1", "b", "c"], block: 1..<3, steps: 1) == ["h", "b", "a", "a1", "c"])
+        let ta = TaskItem(text: "a", area: .school), tb = TaskItem(text: "b", area: .life), later = TaskItem(text: "other day", area: .life)
+        let re = Store.reordered([ta, later, tb], [.head(.school), .head(.life), .row(tb.id), .row(ta.id)], carried: [.row(ta.id)])
+        check("drag: takes the section it lands in, loses nothing", re.map(\.text) == ["b", "a", "other day"] && re[1].area == .life && re.count == 3)
+        let opts = ["reading", "ai / ml learning", "Read chapter 3"]
+        check("lock-in box: finishes a to-do from its first letters",
+              Completion.match("rea", in: opts) == "reading" && Completion.match("READ ", in: opts) == "Read chapter 3" && Completion.match("AI", in: opts) == "ai / ml learning"
+              && Completion.match("reading", in: opts) == nil && Completion.match("", in: opts) == nil && Completion.match("  ", in: opts) == nil && Completion.match("learning", in: opts) == nil)
+        var yr = Progress()
+        for back in [380, 364, 100, 0] { yr.add(60, now: d1.addingTimeInterval(Double(-back) * 86400)) }
+        check("stats: a year of focus kept, older dropped", yr.byDay?.count == 3)
+        var old = DayStats(); old.focusHours = [9: 600, 10: 300]
+        check("stats: days before the totals use the by-hour log",
+              Week.focusSecs("100", by: ["200": 50], stats: old) == 900 && Week.focusSecs("200", by: ["200": 50], stats: old) == 50
+              && Week.focusSecs("300", by: ["200": 50], stats: old) == 0)
+        check("stats: stops at the first week with data",
+              Week.oldestBack(days: [], now: d1) == 0
+              && Week.oldestBack(days: Week.keys(now: d1), now: d1) == 0
+              && Week.oldestBack(days: [Week.keys(now: d1)[1], Week.keys(weeksBack: 3, now: d1)[6]], now: d1) == 3
+              && Week.oldestBack(days: [Week.keys(weeksBack: 2, now: d1)[0]], now: d1) == 2)
         check("growth: 0h none, 3h bow, 26h grad cap, 60h crown",
               Growth.accessory(hours: 0) == nil && Growth.accessory(hours: 3) == "🎀"
               && Growth.accessory(hours: 26) == "🎓" && Growth.accessory(hours: 60) == "👑")
@@ -717,6 +747,15 @@ enum SelfTest {
               Rules.classify(web("https://github.com/someone/repo", "repo"), session: exam).kind == "warn"
               && Rules.classify(web("https://github.com/someone/repo", "repo"),
                                 session: Session(goal: "build my app", keywords: Keywords.extract("build my app"), start: Date())).kind == "allowed")
+        do {   // notes formatting: saved runs load back the same, and pasted-in styling is dropped
+            let ts = NSTextStorage(string: "bold red then plain", attributes: [.backgroundColor: NSColor.yellow])
+            let saved = [NoteStyle(loc: 0, len: 4, b: true), NoteStyle(loc: 5, len: 3, color: "red", font: "serif")]
+            NoteFormat.apply(saved, to: ts)
+            NoteFormat.paint(ts)
+            check("notes formatting round-trips", NoteFormat.runs(in: ts) == saved
+                  && ts.attribute(.backgroundColor, at: 0, effectiveRange: nil) == nil
+                  && (ts.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.fontDescriptor.symbolicTraits.contains(.bold) == true)
+        }
         check("keyword chips: one per course", Keywords.display(["bio 2200", "bio2200", "bio-2200", "2200", "reading"]) == ["bio 2200", "reading"])
         let titles = ["bio 1200": Topics.cleanTitle("BIO 1200-401 2030 Cell Biology And Genetics")]
         check("course title: cleaned + cross-listed lookup", titles["bio 1200"] == "cell biology and genetics"

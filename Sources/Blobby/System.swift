@@ -70,11 +70,11 @@ final class HotKey {
     }
 }
 
-/// Turns a Focus mode on/off by running two Shortcuts you make once in the Shortcuts app.
+/// Turns a Focus mode on by running a Shortcut you make once in the Shortcuts app. It stays on until you
+/// (or your own Focus schedule) turn it off: Blobby never does.
 /// If the Focus is set to "Share Across Devices", your iPhone goes quiet too.
 enum FocusSync {
     static let onName = "Blobby Focus On"
-    static let offName = "Blobby Focus Off"
 
     private static func run(_ args: [String], done: ((String) -> Void)? = nil) {
         DispatchQueue.global(qos: .utility).async {
@@ -109,30 +109,14 @@ enum FocusSync {
         }
     }
 
-    /// Blobby only turns Focus off if Blobby was the one that turned it on.
-    private static var turnedOnByBlobby: Bool {
-        get { UserDefaults.standard.bool(forKey: "focusByBlobby") }
-        set { UserDefaults.standard.set(newValue, forKey: "focusByBlobby") }
-    }
-
-    /// Set after a coding assessment: Focus stays on until you turn it off yourself.
-    nonisolated(unsafe) static var keepOn = false
     static func turnOn() {
-        if !turnedOnByBlobby && isOn() { return }   // you already had it on: leave it yours
-        turnedOnByBlobby = true
-        run(["run", onName])
-    }
-    static func turnOff() {
-        guard !keepOn, turnedOnByBlobby else { return }
-        turnedOnByBlobby = false
-        run(["run", offName])
+        if !isOn() { run(["run", onName]) }
     }
 
-    /// Calls back with true if both shortcuts exist.
+    /// Calls back with true if the shortcut exists.
     static func checkInstalled(_ done: @escaping (Bool) -> Void) {
         run(["list"]) { list in
-            let names = Set(list.components(separatedBy: .newlines))
-            done(names.contains(onName) && names.contains(offName))
+            done(list.components(separatedBy: .newlines).contains(onName))
         }
     }
 }
