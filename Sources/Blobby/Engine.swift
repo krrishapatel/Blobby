@@ -9,6 +9,9 @@ final class Engine {
     var onTimeUp: (() -> Void)?
     var nextUp: (() -> String?)?
     var onNudgeTap: (() -> Void)?
+    var onOpenStats: (() -> Void)?
+    private var recapAsking = false
+    private var recapShownAt = Date.distantPast
     var onMorning: (() -> Void)?
     var courseTitles: (() -> [String: String])?
     private var chatRead: (id: String, at: Date, result: Topics.ChatRead)?
@@ -511,6 +514,7 @@ final class Engine {
             announceScheduled()
             eveningCheck()
             waterCheck()
+            weeklyRecapCheck()
         }
         guard let s = store.state.session else { if !inMeeting { watchWhileNotLockedIn() }; return }
         callPauseCheck(s)
@@ -1102,6 +1106,61 @@ final class Engine {
         return info?["CGSSessionScreenIsLocked"] as? Bool != true
     }
 
+    /// Sunday night (10pm to midnight): how this week went next to last week. Once a week, tap for the stats card.
+    private func weeklyRecapCheck() {
+        let now = Date()
+        let cal = Calendar.current
+        let hour = cal.component(.hour, from: now)
+        guard cal.component(.weekday, from: now) == 1, hour >= 22 else { return }
+        guard !acting, blob.mode == .home || blob.mode == .hidden else { return }
+        if let s = store.state.session, !s.isPaused { return }   // locked in: wait till you're done
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        guard idle < 60, Self.screenOn() else { return }
+        let keys = Week.keys(now: now), lastKeys = Week.keys(weeksBack: 1, now: now)
+        let d = UserDefaults.standard
+        guard d.string(forKey: "recap-week") != keys[0] else { return }
+        // closed it within 5 secs earlier tonight: one more go at 11pm
+        let replay = d.string(forKey: "recap-replay") == keys[0]
+        if replay { guard hour >= 23 else { return } }
+        d.set(keys[0], forKey: "recap-week")
+        d.removeObject(forKey: "recap-replay")
+        if replay { d.set(keys[0], forKey: "recap-replayed") }
+        recapShownAt = now
+        lastNudge = now
+        blob.peek(.happy, Self.recapLine(store: store, keys: keys, lastKeys: lastKeys, waterToday: waterToday), clickable: true)
+        blob.dismissOnClickAway = true
+        recapAsking = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+            guard let self, self.recapAsking else { return }
+            self.recapAsking = false
+            if self.blob.model.bubble?.contains("week") == true {
+                if self.store.state.session == nil { self.blob.hide() } else { self.blob.goHome() }
+            }
+        }
+    }
+
+    /// "🎉 your week: 32h locked in (4h more than last week) · 41 drifts (12 fewer) · 💧 18 glasses"
+    static func recapLine(store: Store, keys: [String], lastKeys: [String], waterToday: Int) -> String {
+        let by = store.liveProgress().byDay ?? [:]
+        let hours = keys.map { (by[$0] ?? 0) / 3600 }.reduce(0, +)
+        let lastHours = lastKeys.map { (by[$0] ?? 0) / 3600 }.reduce(0, +)
+        var days = keys.map { store.stats($0) }
+        days[6].water = max(days[6].water, waterToday)
+        let last = lastKeys.map { store.stats($0) }
+        let drifts = days.map(\.drifts).reduce(0, +), lastDrifts = last.map(\.drifts).reduce(0, +)
+        let water = days.map(\.water).reduce(0, +)
+        func h(_ x: Double) -> String { x < 10 ? String(format: "%.1fh", x).replacingOccurrences(of: ".0h", with: "h") : "\(Int(x.rounded()))h" }
+        var hoursPart = "\(h(hours)) locked in"
+        let dh = hours - lastHours
+        if lastHours > 0, abs(dh) >= 0.5 { hoursPart += " (\(h(abs(dh))) \(dh > 0 ? "more" : "less") than last week)" }
+        var driftPart = "\(drifts) drift\(drifts == 1 ? "" : "s")"
+        let dd = drifts - lastDrifts
+        if lastDrifts > 0, dd != 0 { driftPart += " (\(abs(dd)) \(dd < 0 ? "fewer" : "more"))" }
+        var parts = [hoursPart, driftPart]
+        parts.append("💧 \(water) glass\(water == 1 ? "" : "es")")
+        return "🎉 your week: " + parts.joined(separator: " · ")
+    }
+
     private func waterCheck() {
         let now = Date()
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
@@ -1175,10 +1234,25 @@ final class Engine {
     private func clickedAway() {
         guard !acting else { return }
         waterAsking = false
+        if recapAsking {   // the Sunday recap closed within 5 secs (barely read): show it again at 11pm, once
+            recapAsking = false
+            let d = UserDefaults.standard, week = Week.keys()[0]
+            if Date().timeIntervalSince(recapShownAt) < 5, d.string(forKey: "recap-replayed") != week {
+                d.removeObject(forKey: "recap-week")
+                d.set(week, forKey: "recap-replay")
+            }
+        }
         if store.state.session == nil { blob.hide() } else { blob.goHome() }
     }
 
     private func blobTapped() {
+        // tapped the Sunday recap: open the week's stats
+        if recapAsking, blob.isPeeking {
+            recapAsking = false
+            blob.hide()
+            onOpenStats?()
+            return
+        }
         // tapped the water reminder: count a glass
         if waterAsking, blob.isPeeking, blob.model.bubble?.contains("💧") == true {
             waterAsking = false

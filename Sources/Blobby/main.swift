@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ))
         engine.onTimeUp = { [weak self] in self?.bar.expand() }
         engine.onNudgeTap = { [weak self] in self?.bar.ui.tab = .today; self?.bar.expand() }
+        engine.onOpenStats = { [weak self] in self?.bar.ui.tab = .today; self?.bar.ui.showStats = true; self?.bar.expand() }
         engine.onMorning = { [weak self] in self?.bar.startMorning() }
         engine.courseTitles = { [weak self] in self?.feeds.courseTitles ?? [:] }
         engine.canvasDueTomorrow = { [weak self] in

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// What the user is looking at right now.
 struct Ctx {
@@ -717,6 +717,15 @@ enum SelfTest {
               Rules.classify(web("https://github.com/someone/repo", "repo"), session: exam).kind == "warn"
               && Rules.classify(web("https://github.com/someone/repo", "repo"),
                                 session: Session(goal: "build my app", keywords: Keywords.extract("build my app"), start: Date())).kind == "allowed")
+        do {   // notes formatting: saved runs load back the same, and pasted-in styling is dropped
+            let ts = NSTextStorage(string: "bold red then plain", attributes: [.backgroundColor: NSColor.yellow])
+            let saved = [NoteStyle(loc: 0, len: 4, b: true), NoteStyle(loc: 5, len: 3, color: "red", font: "serif")]
+            NoteFormat.apply(saved, to: ts)
+            NoteFormat.paint(ts)
+            check("notes formatting round-trips", NoteFormat.runs(in: ts) == saved
+                  && ts.attribute(.backgroundColor, at: 0, effectiveRange: nil) == nil
+                  && (ts.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.fontDescriptor.symbolicTraits.contains(.bold) == true)
+        }
         check("keyword chips: one per course", Keywords.display(["bio 2200", "bio2200", "bio-2200", "2200", "reading"]) == ["bio 2200", "reading"])
         let titles = ["bio 1200": Topics.cleanTitle("BIO 1200-401 2030 Cell Biology And Genetics")]
         check("course title: cleaned + cross-listed lookup", titles["bio 1200"] == "cell biology and genetics"

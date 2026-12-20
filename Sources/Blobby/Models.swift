@@ -260,6 +260,7 @@ struct SavedState: Codable {
     var progress: Progress?    // hours locked in + streak
     var laterNotes: String?    // free-form notes on the Later tab (the first page, before pages existed)
     var notePages: [NotePage]? // Notes split into a few pages
+    var deletedNotes: [NotePage]? // deleted pages, kept 30 days so you can bring them back
     var history: [String: DayStats]?   // per-day stats for the stats card, keyed like Progress.byDay
 }
 
@@ -293,6 +294,20 @@ struct NotePage: Codable, Identifiable, Equatable {
     var id = UUID()
     var name: String
     var text: String
+    var styles: [NoteStyle]?   // bold / italic / underline / strike / color / font runs over `text`
+    var deletedAt: Date?       // set while it sits in Recently deleted
+}
+
+/// One formatted stretch of a note (character offsets into the page's text, UTF-16 like NSString).
+struct NoteStyle: Codable, Equatable {
+    var loc: Int
+    var len: Int
+    var b: Bool?
+    var i: Bool?
+    var u: Bool?
+    var s: Bool?
+    var color: String?
+    var font: String?
 }
 
 @MainActor
@@ -360,6 +375,13 @@ final class Store: ObservableObject {
         p[i].text = text
         state.notePages = p
     }
+    func setNoteStyles(_ i: Int, _ styles: [NoteStyle]) {
+        var p = notePages
+        let new: [NoteStyle]? = styles.isEmpty ? nil : styles
+        guard p.indices.contains(i), p[i].styles != new else { return }
+        p[i].styles = new
+        state.notePages = p
+    }
     /// Adds a blank page and returns its index (nil when you're at the max).
     func addNotePage() -> Int? {
         var p = notePages
@@ -385,8 +407,32 @@ final class Store: ObservableObject {
     func deleteNotePage(_ i: Int) {
         var p = notePages
         guard p.count > 1, p.indices.contains(i) else { return }
-        p.remove(at: i)
+        var gone = p.remove(at: i)
         state.notePages = p
+        // anything with words in it goes to Recently deleted for 30 days
+        guard !gone.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        gone.deletedAt = Date()
+        state.deletedNotes = Array((recentlyDeleted + [gone]).suffix(30))
+    }
+    static let keepDeletedFor: TimeInterval = 30 * 86400
+    /// Deleted pages from the last 30 days, oldest first.
+    var recentlyDeleted: [NotePage] {
+        let cutoff = Date().addingTimeInterval(-Self.keepDeletedFor)
+        return (state.deletedNotes ?? []).filter { ($0.deletedAt ?? .distantPast) > cutoff }
+    }
+    /// Puts a deleted page back at the end. Returns its index, or nil if you're at the page limit.
+    func restoreNotePage(_ id: UUID) -> Int? {
+        var p = notePages
+        guard p.count < Self.maxNotePages, var page = recentlyDeleted.first(where: { $0.id == id }) else { return nil }
+        page.deletedAt = nil
+        p.append(page)
+        state.notePages = p
+        state.deletedNotes = recentlyDeleted.filter { $0.id != id }
+        return p.count - 1
+    }
+    func clearDeletedNotes() { state.deletedNotes = nil }
+    func forgetDeletedPage(_ id: UUID) {
+        state.deletedNotes = recentlyDeleted.filter { $0.id != id }
     }
 
     func addLater(_ text: String) {
