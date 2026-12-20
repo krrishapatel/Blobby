@@ -93,7 +93,7 @@ enum GoalMatch {
     static func kinds(_ text: String) -> Set<Kind> {
         let w = words(text)
         var k = Set(kindWords.filter { !w.isDisjoint(with: $0.1) }.map(\.0))
-        // a course code ("bio 2100", "math101") means schoolwork
+        // a course code ("bio 2200", "math101") means schoolwork
         if text.lowercased().range(of: #"\b[a-z]{2,5}\s*-?\s*\d{3,4}\b"#, options: .regularExpression) != nil { k.insert(.school) }
         return k
     }
@@ -204,8 +204,27 @@ struct Session: Codable {
     var pausedAt: Date?          // set while paused
     var pausedTotal: Double?     // seconds spent paused (doesn't count as locked in)
     var autoPaused: Bool?        // paused by Blobby for a call → it resumes by itself after
+    var sleepPaused: Bool?       // paused because the Mac went to sleep → resumes when it wakes
+    var focusBeforeDay: Double?  // locked-in secs it already had when the new day started (those count for yesterday)
     var contextWords: [String]?  // subject words for reading chats ("sql", "index"…), set when you lock in
     var saidHalfway: Bool?       // "halfway there" already shown (saved, so a restart doesn't repeat it)
+    // "until done": no timer, it ends when you tap Done
+    var untilDone: Bool?
+    var thingURL: String?        // the tab you were on when you locked in (the lecture, the PDF…)
+    var thingTitle: String?
+    var videoPos: Double?        // where the lecture video is, if Blobby can see one
+    var videoLen: Double?
+    var askedDone: Bool?         // "finished?" already asked when the video hit the end
+    var lastCheckIn: Date?
+    var idleScale: Double?       // "phone down?" waits this many times longer (doubles each time you were really working offline)
+
+    var isUntilDone: Bool { untilDone == true }
+    /// How far through the lecture video (0…1), if there is one.
+    var progress: Double? {
+        guard isUntilDone, let p = videoPos, let l = videoLen, l > 0 else { return nil }
+        return max(0, min(1, p / l))
+    }
+
 
     var isPaused: Bool { pausedAt != nil }
     var isTimeUp: Bool { !isPaused && (end.map { Date() >= $0 } ?? false) }
@@ -329,7 +348,7 @@ final class Store: ObservableObject {
     // MARK: Later (backlog)
     var backlog: [TaskItem] { state.backlog ?? [] }
     // MARK: note pages
-    static let maxNotePages = 5
+    static let maxNotePages = 15
     /// Your note pages (old single notes become the first page).
     var notePages: [NotePage] {
         if let p = state.notePages, !p.isEmpty { return p }
@@ -492,7 +511,7 @@ final class Store: ObservableObject {
             let running = max(0, s.focusedSeconds(now: now))
             let dayBegan = Calendar.current.startOfDay(for: now)
             // paused: the focused part stopped at the pause, so a session paused yesterday adds nothing to today
-            let today = min(running, max(0, (s.pausedAt ?? now).timeIntervalSince(dayBegan)))
+            let today = s.focusBeforeDay.map { max(0, running - $0) } ?? min(running, max(0, (s.pausedAt ?? now).timeIntervalSince(dayBegan)))
             if running - today > 0 { p.add(running - today, now: dayBegan.addingTimeInterval(-1)) }
             if today > 0 { p.add(today, now: now) }
         }
@@ -555,12 +574,18 @@ final class Store: ObservableObject {
     var accessory: String? { Growth.accessory(hours: progress.hours) }
     /// Adds focused time; returns the new accessory if this unlocked one.
     @discardableResult
-    func recordFocus(_ secs: Double, now: Date = Date()) -> String? {
+    /// The moment a lock-in crosses into a new day, remember how much it already had (that part is yesterday's).
+    func noteDayEdge(now: Date = Date()) {
+        guard let s = state.session, s.focusBeforeDay == nil else { return }
+        guard s.start < Calendar.current.startOfDay(for: now) else { return }
+        state.session?.focusBeforeDay = max(0, s.focusedSeconds(now: now))
+    }
+    func recordFocus(_ secs: Double, now: Date = Date(), beforeDay: Double? = nil) -> String? {
         var p = progress
         let before = Growth.tier(hours: p.hours)
         // A session that ran past the start of the day: the part before it counts for yesterday.
         let dayBegan = Calendar.current.startOfDay(for: now)
-        let today = min(max(0, secs), max(0, now.timeIntervalSince(dayBegan)))
+        let today = beforeDay.map { max(0, secs - $0) } ?? min(max(0, secs), max(0, now.timeIntervalSince(dayBegan)))
         if secs - today > 0 { p.add(secs - today, now: dayBegan.addingTimeInterval(-1)) }
         if today > 0 { p.add(today, now: now) }
         state.progress = p
@@ -647,8 +672,9 @@ final class Store: ObservableObject {
     }
 
     // MARK: session
-    func startSession(goal: String, end: Date?) {
+    func startSession(goal: String, end: Date?, untilDone: Bool = false) {
         state.session = Session(goal: goal, keywords: Keywords.extract(goal), start: Date(), end: end)
+        if untilDone { state.session?.untilDone = true }
         state.recap = nil
         pruneLater()
     }
@@ -665,6 +691,7 @@ final class Store: ObservableObject {
         s.end = s.end?.addingTimeInterval(gap)
         s.pausedAt = nil
         s.autoPaused = nil
+        s.sleepPaused = nil
         state.session = s
     }
 
@@ -681,7 +708,7 @@ final class Store: ObservableObject {
         guard !k.isEmpty, state.session?.keywords.contains(k) == false else { return }
         state.session?.keywords.append(k)
     }
-    /// Removing "bio 2100" also removes its other spellings.
+    /// Removing "bio 2200" also removes its other spellings.
     func removeKeyword(_ k: String) {
         let gone = Set(Keywords.variants(k))
         state.session?.keywords.removeAll { gone.contains($0) }
@@ -694,10 +721,9 @@ final class Store: ObservableObject {
     }
 
     // MARK: closed for later: tabs Blobby closed, kept for a day so you can get back to them
-    static let keepClosedFor: TimeInterval = 24 * 3600
     /// What's still worth showing (closed in the last day), newest first.
     var recentLater: [LaterItem] {
-        let cutoff = Date().addingTimeInterval(-Self.keepClosedFor)
+        let cutoff = Rules.last5AM(Date())   // closed tabs clear out every morning at 5am
         return state.later.filter { ($0.closedAt ?? .distantPast) > cutoff }
     }
     func pruneLater() {
@@ -766,7 +792,7 @@ enum DueParse {
 }
 
 enum Commands {
-    /// "lock in on bio 2100 exam for 90m" / "lock in on cover letter until 6pm"
+    /// "lock in on bio 2200 exam for 90m" / "lock in on cover letter until 6pm"
     static func parseLockIn(_ raw: String, now: Date = Date()) -> (goal: String, end: Date?)? {
         let text = raw.trimmingCharacters(in: .whitespaces)
         let lower = text.lowercased()

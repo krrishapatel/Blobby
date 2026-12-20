@@ -14,7 +14,9 @@ enum Topics {
           "mysql", "primary key", "foreign key", "tuple", "relation", "relational algebra", "er diagram", "buffer pool"]),
         (["operating system"],
          ["process", "processes", "thread", "threads", "scheduler", "scheduling", "kernel", "syscall", "system call",
-          "mutex", "semaphore", "deadlock", "virtual memory", "paging", "page table", "file system", "fork", "pthread"]),
+          "mutex", "semaphore", "deadlock", "virtual memory", "paging", "page table", "file system", "fork", "pthread",
+          "stdio", "buffer", "buffers", "fflush", "printf", "file descriptor", "pipe", "pipes", "signal", "signals",
+          "exec", "execvp", "waitpid", "malloc", "context switch", "interrupt", "shell", "dup2", "stdout", "stdin"]),
         (["algorithm", "data structure"],
          ["algorithm", "algorithms", "runtime", "big o", "recursion", "graph", "heap", "dynamic programming",
           "sorting", "dijkstra", "bfs", "dfs", "complexity", "binary search"]),
@@ -67,7 +69,7 @@ enum Topics {
     private static let stopTitleWords: Set<String> = ["and", "the", "of", "for", "to", "in", "intro", "introduction",
                                                       "with", "fall", "spring", "summer", "part", "section"]
 
-    /// "BIO 1100-401 2030 Cell Biology" → "cell biology"
+    /// "BIO 1200-401 2030 Cell Biology" → "cell biology"
     static func cleanTitle(_ name: String) -> String {
         var s = name.replacingOccurrences(of: #"[A-Za-z]{2,5}[ _-]?\d{3,4}(/\d{3,4})?(-\d{3})?"#, with: " ", options: .regularExpression)
         s = s.replacingOccurrences(of: #"[\d/_\-]+"#, with: " ", options: .regularExpression)
@@ -76,7 +78,7 @@ enum Topics {
     }
 
     /// Find a course's title: exact code first, else a cross-listed one (same department, same last 3 digits,
-    /// e.g. a 2100 that's listed as 1100 on Canvas).
+    /// e.g. a 2200 that's listed as 1200 on Canvas).
     static func title(for code: String, in titles: [String: String]) -> String? {
         if let t = titles[code] { return t }
         let parts = code.split(separator: " ")

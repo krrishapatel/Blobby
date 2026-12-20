@@ -35,7 +35,7 @@ enum Area: String, Codable, CaseIterable {
     }
     private static let schoolRegex = regex(schoolWords)
     private static let growthRegex = regex(growthWords)
-    /// A course code like "bio 2100" or "chem-1010" (but not "top 100" or "page 200").
+    /// A course code like "bio 2200" or "chem-1050" (but not "top 100" or "page 200").
     private static let courseRegex = try! NSRegularExpression(pattern: #"(?<![a-z])(?!(?:top|day|page|pg|ch|lc|blind|q)\b)[a-z]{2,5}[ -]?\d{3,4}(?!\d)"#)
 
     static func guess(_ text: String) -> Area {

@@ -14,7 +14,7 @@ struct Ctx {
     }
     var path: String { url.flatMap { URL(string: $0)?.path } ?? "" }
     var label: String { host ?? appName }
-    /// URL (percent-decoded, so file paths like "BIO%202100" match) + tab/window title.
+    /// URL (percent-decoded, so file paths like "BIO%202200" match) + tab/window title.
     var haystack: String {
         [url?.removingPercentEncoding ?? url, title].compactMap { $0 }.joined(separator: " ").lowercased()
     }
@@ -49,7 +49,7 @@ enum Keywords {
         "currently", "focus", "focusing", "session", "time", "hours", "hour", "min", "mins", "minutes", "until"
     ]
 
-    /// "studying for my BIO 2100 exam" → ["bio 2100", "bio2100", "bio-2100", "2100"]
+    /// "studying for my BIO 2200 exam" → ["bio 2200", "bio2200", "bio-2200", "2200"]
     static func extract(_ goal: String) -> [String] {
         var text = goal.lowercased()
         var out: [String] = []
@@ -77,7 +77,7 @@ enum Keywords {
         return out.filter { seen.insert($0).inserted }
     }
 
-    /// The spellings of a course code that all mean the same thing: "bio 2100" → bio 2100, bio2100, bio-2100, 2100.
+    /// The spellings of a course code that all mean the same thing: "bio 2200" → bio 2200, bio2200, bio-2200, 2200.
     static func variants(_ k: String) -> [String] {
         let parts = k.split(separator: " ")
         guard parts.count == 2, parts[0].allSatisfy(\.isLetter), parts[1].allSatisfy(\.isNumber) else { return [k] }
@@ -101,7 +101,30 @@ enum Keywords {
 
 enum Rules {
     static let blockGrace: Double = 4
+    static let leftBehindDelay: Double = 4    // switched away from a tab about to close: closes this long after
     static let limitedVisit: Double = 15     // seconds per visit
+    static let longSleep: Double = 4 * 60 * 60   // asleep this long ends the lock-in instead of resuming it
+
+    /// true when a 5am passed between the two times
+    static func crossed5AM(from a: Date, to b: Date) -> Bool {
+        guard b > a else { return false }
+        let cal = Calendar.current
+        var five = cal.date(bySettingHour: 5, minute: 0, second: 0, of: a)!
+        if five <= a { five = cal.date(byAdding: .day, value: 1, to: five)! }
+        return five <= b
+    }
+
+    /// the most recent 5am at or before this time
+    static func last5AM(_ now: Date) -> Date {
+        let cal = Calendar.current
+        let five = cal.date(bySettingHour: 5, minute: 0, second: 0, of: now)!
+        return five <= now ? five : cal.date(byAdding: .day, value: -1, to: five)!
+    }
+
+    static func sleptThrough(from a: Date, to b: Date) -> Bool {
+        b.timeIntervalSince(a) >= longSleep || crossed5AM(from: a, to: b)
+    }
+    static let musicVisit: Double = 20       // Spotify/Music: a few more secs to pick a song
     static let limitedHourly = 90            // seconds per rolling hour
 
     static let hardBlock = [
@@ -203,7 +226,7 @@ enum Rules {
 
     /// True if the page names a course code and none of them is the one in your session goal.
     static func otherCourse(_ haystack: String, _ s: Session) -> Bool {
-        let mine = Set(Keywords.extract(s.goal).filter { $0.contains(" ") })   // "bio 2100"
+        let mine = Set(Keywords.extract(s.goal).filter { $0.contains(" ") })   // "bio 2200"
         guard !mine.isEmpty else { return false }                              // no course in the goal → any class is fine
         let re = try! NSRegularExpression(pattern: #"\b([a-z]{2,5})[ _-]?(\d{3,4})\b"#)
         let ns = haystack as NSString
@@ -400,7 +423,7 @@ enum Rules {
 
 enum SelfTest {
     static func run() {
-        let s = Session(goal: "studying for my BIO 2100 exam", keywords: Keywords.extract("studying for my BIO 2100 exam"), start: Date())
+        let s = Session(goal: "studying for my BIO 2200 exam", keywords: Keywords.extract("studying for my BIO 2200 exam"), start: Date())
         print("keywords:", s.keywords)
         let generic = Keywords.extract("exam")
         if generic != ["exam"] { print("  FAIL generic goal keywords", generic) } else { print("  ok   generic goal → [exam]") }
@@ -408,18 +431,18 @@ enum SelfTest {
         func app(_ id: String, _ title: String? = nil) -> Ctx { Ctx(bundleID: id, appName: id, url: nil, title: title, isBrowser: false) }
         let cases: [(String, Ctx, String)] = [
             ("instagram", web("https://www.instagram.com/", "Instagram"), "block"),
-            ("canvas 2100", web("https://canvas.example.edu/courses/1812345/assignments", "Assignments: BIO 2100 Fall 2026"), "allowed"),
-            ("canvas other class", web("https://canvas.example.edu/courses/1800000", "BIO 1010: Home"), "warn"),
+            ("canvas 2200", web("https://canvas.example.edu/courses/1812345/assignments", "Assignments: BIO 2200 Fall 2026"), "allowed"),
+            ("canvas other class", web("https://canvas.example.edu/courses/1800000", "BIO 1050: Home"), "warn"),
             ("canvas dashboard", web("https://canvas.example.edu/", "Dashboard"), "allowed"),
-            ("gmail 2100 TA", web("https://mail.google.com/mail/u/0/#inbox/abc", "BIO 2100 office hours moved - Inbox"), "allowed"),
+            ("gmail 2200 TA", web("https://mail.google.com/mail/u/0/#inbox/abc", "BIO 2200 office hours moved - Inbox"), "allowed"),
             ("gmail random", web("https://mail.google.com/mail/u/0/#inbox", "Inbox (3,201)"), "warn"),
             ("linkedin jobs", web("https://www.linkedin.com/jobs/", "Jobs | LinkedIn"), "block"),
-            ("linkedin w/ 2100 still blocked", web("https://www.linkedin.com/feed", "BIO 2100 TA post"), "block"),
+            ("linkedin w/ 2200 still blocked", web("https://www.linkedin.com/feed", "BIO 2200 TA post"), "block"),
             ("yt shorts", web("https://www.youtube.com/shorts/xyz", "Shorts"), "block"),
-            ("yt lecture 2100", web("https://www.youtube.com/watch?v=1", "BIO 2100 Lecture 12 - Cell Signaling"), "allowed"),
+            ("yt lecture 2200", web("https://www.youtube.com/watch?v=1", "BIO 2200 Lecture 12 - Cell Signaling"), "allowed"),
             ("google search", web("https://www.google.com/search?q=enzyme+kinetics", "enzyme kinetics - Google Search"), "warn"),
             ("google docs", web("https://docs.google.com/document/d/1", "Study guide"), "allowed"),
-            ("local pdf", web("file:///Users/me/Downloads/BIO%202100/hw4.pdf", "hw4.pdf"), "allowed"),
+            ("local pdf", web("file:///Users/me/Downloads/BIO%202200/hw4.pdf", "hw4.pdf"), "allowed"),
             ("spotify web", web("https://open.spotify.com/", "Spotify"), "limited"),
             ("new tab", web("chrome://newtab/", "New Tab"), "allowed"),
             ("spotify app", app("com.spotify.client"), "limited"),
@@ -439,8 +462,8 @@ enum SelfTest {
             print(ok ? "  ok  " : "  FAIL", name, "→", got, ok ? "" : "(want \(want))")
         }
         let now = Date()
-        if let p = Commands.parseLockIn("lock in on BIO 2100 exam for 90m", now: now) {
-            let ok = p.goal == "BIO 2100 exam" && abs((p.end?.timeIntervalSince(now) ?? 0) - 5400) < 1
+        if let p = Commands.parseLockIn("lock in on BIO 2200 exam for 90m", now: now) {
+            let ok = p.goal == "BIO 2200 exam" && abs((p.end?.timeIntervalSince(now) ?? 0) - 5400) < 1
             if !ok { fails += 1 }
             print(ok ? "  ok  " : "  FAIL", "parse for 90m →", p.goal, p.end as Any)
         } else { fails += 1; print("  FAIL parse for 90m") }
@@ -450,6 +473,52 @@ enum SelfTest {
             if !ok { fails += 1 }
             print(ok ? "  ok  " : "  FAIL", "parse until 6pm →", p.goal, p.end as Any)
         } else { fails += 1; print("  FAIL parse until") }
+        // a warned tab you switched away from is still found after its address changed
+        do {
+            let open = ["https://mail.google.com/mail/u/1/#inbox/FMfcg", "https://www.reddit.com/?solution=abc&js=1", "https://docs.google.com/doc/1"]
+            let a = Engine.leftBehindTabs(open, url: "https://mail.google.com/mail/u/1/#inbox") == [0]
+            let b = Engine.leftBehindTabs(open, url: "https://www.reddit.com/") == [1]
+            let c = Engine.leftBehindTabs(open + ["https://docs.google.com/doc/2"], url: "https://docs.google.com/doc/9").isEmpty   // two docs: not sure which → leave both
+            let ok = a && b && c
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "left-behind tab match →", a, b, c)
+        }
+        // lock-ins end at 5am or after 4+ hours asleep
+        do {
+            let cal = Calendar.current
+            func at(_ d: Int, _ h: Int, _ m: Int = 0) -> Date { cal.date(bySettingHour: h, minute: m, second: 0, of: cal.date(byAdding: .day, value: d, to: Date())!)! }
+            let a = Rules.sleptThrough(from: at(0, 1), to: at(0, 5, 30))      // 1am → 5:30am: past 5
+            let b = !Rules.sleptThrough(from: at(0, 22), to: at(0, 23, 30))   // 1.5h nap at night: resume
+            let c = Rules.sleptThrough(from: at(0, 13), to: at(0, 17, 30))    // 4.5h asleep: end
+            let d = !Rules.sleptThrough(from: at(0, 6), to: at(0, 8))         // after 5am, short: resume
+            let e = Rules.crossed5AM(from: at(-1, 23), to: at(0, 5, 1))
+            let f = Rules.last5AM(at(0, 3)) == at(-1, 5) && Rules.last5AM(at(0, 9)) == at(0, 5)   // closed tabs clear at 5am
+            let ok = a && b && c && d && e && f
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "5am / 4h sleep reset →", a, b, c, d, e, f)
+        }
+        // paper-type goals get a longer "phone down?" wait
+        for (g, want) in [("bio worksheet 3", true), ("3360 pset", true), ("flashcards for exam", true), ("chem textbook ch 4", true), ("essay draft", false), ("cover letter", false)] {
+            let ok = Engine.isPaperGoal(g) == want
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "paper goal →", g, want)
+        }
+        // until done: the same lecture even if the link has a #fragment or a start time; a different lecture isn't
+        for (a, b, want) in [
+            ("https://school.hosted.panopto.com/Panopto/Pages/Viewer.aspx?id=abc", "https://school.hosted.panopto.com/Panopto/Pages/Viewer.aspx?id=abc&start=812#x", true),
+            ("https://school.hosted.panopto.com/Panopto/Pages/Viewer.aspx?id=abc", "https://school.hosted.panopto.com/Panopto/Pages/Viewer.aspx?id=def", false),
+            ("https://www.youtube.com/watch?v=q1", "https://www.youtube.com/watch?t=95&v=q1", true)] {
+            let ok = Engine.sameThing(a, b) == want
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "same lecture →", b, want)
+        }
+        do {
+            var u = Session(goal: "3360 lecture 14", keywords: [], start: now.addingTimeInterval(-600))
+            u.untilDone = true; u.videoPos = 1800; u.videoLen = 3600
+            let ok = u.progress == 0.5 && GoalsBarView.clock(u, now: now).hasSuffix("· 50%") && u.end == nil
+            if !ok { fails += 1 }
+            print(ok ? "  ok  " : "  FAIL", "until done shows count-up + % →", GoalsBarView.clock(u, now: now))
+        }
         let prep = Session(goal: "interview prep", keywords: Keywords.extract("interview prep"), start: Date())
         for (name, ctx, want) in [
             ("interview prep: linkedin", web("https://www.linkedin.com/jobs/", "Jobs | LinkedIn"), "allowed"),
@@ -472,17 +541,17 @@ enum SelfTest {
               && Rules.isMeetingTab("https://teams.microsoft.com/v2/") && !Rules.isMeetingTab("https://www.google.com/search?q=meet")
               && !Rules.isMeetingTab("https://school.zoom.us/rec/play/abc") && !Rules.isMeetingTab("https://x.webex.com/recordingservice/sites/x/recording/1"))
         let fixedNow = ISO.parse("2026-11-28T18:00:00Z")!
-        let names = [42: "BIO 2100"]
+        let names = [42: "BIO 2200"]
         let todo = CanvasAPI.parseTodo(j(#"[{"type":"submitting","course_id":42,"html_url":"https://canvas.example.edu/courses/42/assignments/7","assignment":{"id":7,"name":"Homework 6","due_at":"2026-12-01T04:59:00Z","html_url":"https://canvas.example.edu/x"}}]"#), names, now: fixedNow)
-        check("canvas todo → BIO 2100: Homework 6", todo.first?.todayText == "BIO 2100: Homework 6" && todo.first?.overdue == false)
+        check("canvas todo → BIO 2200: Homework 6", todo.first?.todayText == "BIO 2200: Homework 6" && todo.first?.overdue == false)
         let missing = CanvasAPI.parseMissing(j(#"[{"id":8,"name":"Lab 3","due_at":"2026-11-25T04:59:00Z","course_id":42},{"id":9,"name":"Ancient","due_at":"2026-09-01T04:59:00Z","course_id":42}]"#), names, now: fixedNow)
         check("canvas missing keeps recent, drops old", missing.map(\.title) == ["Lab 3"] && missing[0].overdue)
         let ann = CanvasAPI.parseAnnouncements(j(#"[{"id":1,"title":"Exam room","context_code":"course_42","read_state":"unread","posted_at":"2026-11-27T10:00:00Z"},{"id":2,"title":"Old","context_code":"course_42","read_state":"read"}]"#), names)
-        check("canvas announcements: unread only", ann.map(\.title) == ["Exam room"] && ann[0].course == "BIO 2100")
-        let ed = EdAPI.parseThreads(j(#"[{"id":5,"type":"announcement","title":"HW6 clarification","is_seen":false,"created_at":"2026-11-27T09:12:44.913164+11:00"},{"id":6,"type":"question","title":"q","is_seen":false},{"id":7,"type":"announcement","title":"seen","is_seen":true}]"#) as! [[String: Any]], courseID: 99, course: "BIO 2100", region: "us", now: fixedNow)
+        check("canvas announcements: unread only", ann.map(\.title) == ["Exam room"] && ann[0].course == "BIO 2200")
+        let ed = EdAPI.parseThreads(j(#"[{"id":5,"type":"announcement","title":"HW6 clarification","is_seen":false,"created_at":"2026-11-27T09:12:44.913164+11:00"},{"id":6,"type":"question","title":"q","is_seen":false},{"id":7,"type":"announcement","title":"seen","is_seen":true}]"#) as! [[String: Any]], courseID: 99, course: "BIO 2200", region: "us", now: fixedNow)
         check("ed: unseen announcements only", ed.map(\.title) == ["HW6 clarification"] && ed[0].url?.absoluteString == "https://edstem.org/us/courses/99/discussion/5")
-        check("course name short", CourseName.short("BIO 2100-401 Fall Cell Biology") == "BIO 2100" && CourseName.short("x", code: "XYZ_MATH-3010-002") == "MATH 3010")
-        check("skip community courses", !CourseName.isRealCourse(name: "CLUB 2030", code: "zCLUB-001") && CourseName.isRealCourse(name: "ECON 1010", code: "ECON-1010-401"))
+        check("course name short", CourseName.short("BIO 2200-401 Fall Cell Biology") == "BIO 2200" && CourseName.short("x", code: "XYZ_MATH-3020-002") == "MATH 3020")
+        check("skip community courses", !CourseName.isRealCourse(name: "CLUB 2030", code: "zCLUB-001") && CourseName.isRealCourse(name: "ECON 1050", code: "ECON-1050-401"))
         check("canvas token shape", Feeds.looksLikeCanvasToken("1234~" + String(repeating: "a", count: 64)) && !Feeds.looksLikeCanvasToken(String(repeating: "a", count: 136)))
         let dueIn3 = Suggestion(id: "x", source: "Canvas", course: "", title: "t", date: fixedNow.addingTimeInterval(3 * 86400), kind: .task)
         let dueSoon = Suggestion(id: "y", source: "Canvas", course: "", title: "t", date: fixedNow.addingTimeInterval(5 * 3600), kind: .task)
@@ -497,7 +566,7 @@ enum SelfTest {
         let myGoals = ["land an internship or job i'm excited about", "finish the semester strong",
                        "ship apps people actually use", "get better at investing",
                        "drink more water / health", "an hour of self-learning a day"].map { Goal(text: $0) }
-        let examPicks = Set((0..<200).compactMap { _ in GoalMatch.pick(myGoals, for: "bio 2100 exam prep")?.text })
+        let examPicks = Set((0..<200).compactMap { _ in GoalMatch.pick(myGoals, for: "bio 2200 exam prep")?.text })
         check("exam session never reminds about health", !examPicks.isEmpty && !examPicks.contains("drink more water / health"))
         check("exam session never brings up self-learning", !examPicks.contains("an hour of self-learning a day")
               && examPicks.isSubset(of: ["finish the semester strong", "land an internship or job i'm excited about"]))
@@ -526,10 +595,10 @@ enum SelfTest {
               && !bg("https://www.linkedin.com/jobs/", "Jobs", pip: false) && !bg("https://discord.com/channels/1/2", "general", pip: true))
         check("side: netflix/primevideo close", bg("https://www.netflix.com/watch/1", "Netflix", pip: false) && bg("https://www.primevideo.com/x", "Prime", pip: false))
         check("side: youtube only closes when a video is floating", !bg("https://www.youtube.com/watch?v=1", "vlog", pip: false) && bg("https://www.youtube.com/watch?v=1", "vlog", pip: true))
-        check("side: lecture video mentioning the class stays", !bg("https://www.youtube.com/watch?v=2", "BIO 2100 Lecture 4", pip: true))
+        check("side: lecture video mentioning the class stays", !bg("https://www.youtube.com/watch?v=2", "BIO 2200 Lecture 4", pip: true))
         check("side: unknown streaming site closes while a video floats", bg("https://somestream.to/watch/show-s1-episode-3", "Show S1 E3", pip: true) && !bg("https://somestream.to/watch/show-s1-episode-3", "Show S1 E3", pip: false))
         check("side: docs tab stays", !bg("https://docs.google.com/document/d/1", "notes", pip: true))
-        let areaCases: [(String, Area)] = [("bio 2100 exam prep", .school), ("ask prof abt extra credit", .school),
+        let areaCases: [(String, Area)] = [("bio 2200 exam prep", .school), ("ask prof abt extra credit", .school),
             ("schedule ta meeting", .school), ("email prof", .school), ("print exam cheatsheet", .school),
             ("company oa", .growth), ("behavioral prep", .growth), ("reading", .growth), ("ai learning", .growth),
             ("email n reject a company", .growth), ("neetcode 150", .growth), ("top 100 liked", .life),
@@ -580,9 +649,9 @@ enum SelfTest {
               && Rules.classify(app("us.zoom.xos"), session: s).kind == "allowed"
               && Rules.classify(app("com.hnc.Discord"), session: s).kind == "block")
         check("discord web: closes in front even if it mentions your task, left alone as a background tab",
-              Rules.classify(web("https://discord.com/channels/1/2", "BIO 2100 study server"), session: s).kind == "block"
+              Rules.classify(web("https://discord.com/channels/1/2", "BIO 2200 study server"), session: s).kind == "block"
               && !Rules.closeInBackground(web("https://discord.com/channels/1/2", "general"), session: s, pipShowing: false))
-        let exam = Session(goal: "bio 2100 exam prep", keywords: Keywords.extract("bio 2100 exam prep"), start: Date())
+        let exam = Session(goal: "bio 2200 exam prep", keywords: Keywords.extract("bio 2200 exam prep"), start: Date())
         let interview = Session(goal: "interview prep", keywords: Keywords.extract("interview prep"), start: Date())
         check("school session: ed / gradescope / any canvas course allowed",
               Rules.classify(web("https://edstem.org/us/courses/1/discussion", "Ed Discussion"), session: exam).kind == "allowed"
@@ -648,15 +717,17 @@ enum SelfTest {
               Rules.classify(web("https://github.com/someone/repo", "repo"), session: exam).kind == "warn"
               && Rules.classify(web("https://github.com/someone/repo", "repo"),
                                 session: Session(goal: "build my app", keywords: Keywords.extract("build my app"), start: Date())).kind == "allowed")
-        check("keyword chips: one per course", Keywords.display(["bio 2100", "bio2100", "bio-2100", "2100", "reading"]) == ["bio 2100", "reading"])
-        let titles = ["bio 1100": Topics.cleanTitle("BIO 1100-401 2030 Cell Biology And Genetics")]
-        check("course title: cleaned + cross-listed lookup", titles["bio 1100"] == "cell biology and genetics"
-              && Topics.title(for: "bio 2100", in: titles) == "cell biology and genetics")
-        let ctxWords = Topics.contextWords(goal: "bio 2100 exam prep", titles: titles)
+        check("keyword chips: one per course", Keywords.display(["bio 2200", "bio2200", "bio-2200", "2200", "reading"]) == ["bio 2200", "reading"])
+        let titles = ["bio 1200": Topics.cleanTitle("BIO 1200-401 2030 Cell Biology And Genetics")]
+        check("course title: cleaned + cross-listed lookup", titles["bio 1200"] == "cell biology and genetics"
+              && Topics.title(for: "bio 2200", in: titles) == "cell biology and genetics")
+        let ctxWords = Topics.contextWords(goal: "bio 2200 exam prep", titles: titles)
         check("context words include title + subject words", ctxWords.contains("genetics") && ctxWords.contains("enzyme"))
-        let kw = Keywords.extract("bio 2100 exam prep")
+        let kw = Keywords.extract("bio 2200 exam prep")
         check("chat: on-task text", Topics.read("Explain how the Krebs cycle makes ATP in the cell", keywords: kw, context: ctxWords) == .onTask)
         check("chat: off-topic text", Topics.read("best restaurants in nyc for a birthday dinner", keywords: kw, context: ctxWords) == .offTopic("restaurants"))
+        let osWords = Topics.contextWords(goal: "cs 3360 operating systems final", titles: [:])
+        check("chat: os question about stdio buffers is on task", Topics.read("huh stdio buffers. A stdio buffer is a chunk of memory in your process before a write() call", keywords: Keywords.extract("cs 3360 final"), context: osWords) == .onTask)
         check("chat: unclear text", Topics.read("hey can you help me with something", keywords: kw, context: ctxWords) == .unclear)
         let longOff = String(repeating: "Octopuses have three hearts and blue blood, and each arm can taste and touch on its own. ", count: 5)
         check("chat: long chat with none of the subject's words is off topic", Topics.read(longOff, keywords: kw, context: ctxWords) == .offTopic(""))

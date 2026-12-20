@@ -6,7 +6,7 @@ struct Suggestion: Identifiable, Hashable {
     enum Kind { case task, news }
     var id: String
     var source: String      // "Canvas" / "Ed"
-    var course: String      // "BIO 2100"
+    var course: String      // "BIO 2200"
     var title: String
     var date: Date?         // due date (task) or posted date (news)
     var overdue = false
@@ -121,7 +121,7 @@ enum ISO {
 enum CourseName {
     private static let re = try! NSRegularExpression(pattern: #"([A-Z]{2,5})[ _-]?(\d{3,4})"#)
 
-    /// "BIO 2100-401 Fall Cell Biology…" → "BIO 2100"
+    /// "BIO 2200-401 Fall Cell Biology…" → "BIO 2200"
     static func short(_ name: String, code: String = "") -> String {
         for s in [name, code] {
             let ns = s as NSString
@@ -276,7 +276,7 @@ final class Feeds: ObservableObject {
 
     private var timer: Timer?
     private let defaults = UserDefaults.standard
-    /// "bio 1100" → "cell biology" (from Canvas; saved for offline)
+    /// "bio 1200" → "cell biology" (from Canvas; saved for offline)
     var courseTitles: [String: String] = UserDefaults.standard.dictionary(forKey: "courseTitles") as? [String: String] ?? [:]
 
     var anyConnected: Bool { canvasConnected || edConnected }
