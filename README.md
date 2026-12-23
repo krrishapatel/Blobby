@@ -1,5 +1,7 @@
 # Blobby 🫧
 
+**A jelly blob that closes your distractions.**
+
 A macOS menu bar app that keeps you on task. You say what you're working on, and a jelly blob watches the front app and your browser tabs. Anything off-task gets a short warning, then the blob walks over and closes the tab or quits the app. It also keeps your to-dos, long-term goals and daily check-ins in a small bar in the corner of your screen.
 
 <img src="docs/blobby.webp" width="800" alt="Blobby asking whether a video is for the lab report, next to its panel with a timer and to-do list">
